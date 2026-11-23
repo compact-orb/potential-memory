@@ -63,3 +63,20 @@
     group: root
     mode: '0644'
   notify: Reload NetworkManager
+
+- name: Create /etc/systemd/resolved.conf.d
+  ansible.builtin.file:
+    path: /etc/systemd/resolved.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Copy mDNS config to /etc/systemd/resolved.conf.d
+  ansible.builtin.copy:
+    src: mdns.conf
+    dest: /etc/systemd/resolved.conf.d/mdns.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart systemd-resolved

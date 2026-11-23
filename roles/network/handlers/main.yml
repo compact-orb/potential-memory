@@ -9,3 +9,9 @@
     name: NetworkManager.service
     state: reloaded
   when: systemd_is_booted
+
+- name: Restart systemd-resolved
+  ansible.builtin.systemd_service:
+    name: systemd-resolved.service
+    state: restarted
+  when: systemd_is_booted
