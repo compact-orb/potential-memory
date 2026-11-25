@@ -1,7 +1,10 @@
 [Path]
 PathModified=/usr/share/shim/BOOTX64.EFI
+PathModified=/usr/share/shim/BOOTAA64.EFI
 PathModified=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 PathModified=/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+PathModified=/usr/lib/systemd/boot/efi/systemd-bootaa64.efi
+PathModified=/usr/lib/systemd/boot/efi/systemd-bootaa64.efi.signed
 Unit=update-bootloader.service
 
 [Install]

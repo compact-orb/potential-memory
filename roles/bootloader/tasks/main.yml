@@ -38,7 +38,14 @@
     enabled: true
     state: "{{ 'started' if systemd_is_booted else omit }}"
 
-- name: Run update-bootloader.sh if grubx64.efi is missing
+- name: Gather host architecture fact
+  ansible.builtin.setup:
+    filter: ansible_architecture
+
+- name: Run update-bootloader.sh if bootloader EFI binary is missing
   ansible.builtin.command:
     cmd: /usr/local/bin/update-bootloader.sh
-    creates: /boot/EFI/BOOT/grubx64.efi
+    creates: >-
+      /boot/EFI/BOOT/{{ 'grubaa64.efi'
+      if ansible_facts['architecture'] in ['aarch64', 'arm64']
+      else 'grubx64.efi' }}
