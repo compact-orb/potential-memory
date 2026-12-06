@@ -32,3 +32,4 @@
     - zram
     - logind
     - ntsync
+    - sunshine

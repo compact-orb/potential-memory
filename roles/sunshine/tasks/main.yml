@@ -1,0 +1,17 @@
+---
+- name: Create Sunshine systemd user drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/user/app-dev.lizardbyte.app.Sunshine.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Copy Sunshine boot override to /etc/systemd/user
+  ansible.builtin.copy:
+    src: 10-boot.conf
+    dest: >-
+      /etc/systemd/user/app-dev.lizardbyte.app.Sunshine.service.d/10-boot.conf
+    owner: root
+    group: root
+    mode: '0644'
