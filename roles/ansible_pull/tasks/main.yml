@@ -15,6 +15,14 @@
     group: root
     mode: '0644'
 
+- name: Copy github.asc to /etc/ansible
+  ansible.builtin.copy:
+    src: github.asc
+    dest: /etc/ansible/github.asc
+    owner: root
+    group: root
+    mode: '0644'
+
 - name: Create /usr/local/bin
   ansible.builtin.file:
     path: /usr/local/bin

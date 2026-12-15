@@ -4,6 +4,7 @@ IFS=$'\n\t'
 
 ansible_playbook_bin="/usr/bin/ansible-playbook"
 repo_dir="/var/lib/ansible/potential-memory"
+github_key_file="/etc/ansible/github.asc"
 key_file="/etc/ansible/repo.asc"
 playbook="local.yml"
 git_ref="HEAD"
@@ -37,6 +38,9 @@ parse_args() {
                 ;;
             --directory=*)
                 repo_dir="${1#*=}"
+                ;;
+            --github-key-file=*)
+                github_key_file="${1#*=}"
                 ;;
             --key-file=*)
                 key_file="${1#*=}"
@@ -78,6 +82,12 @@ validate_inputs() {
     if [[ -z "${playbook}" || "${playbook}" == -* || \
         "${playbook}" == /* || "${playbook}" == *..* ]]; then
         log_error "Invalid playbook path: ${playbook:-<empty>}"
+        exit 2
+    fi
+
+    if [[ -z "${github_key_file}" || "${github_key_file}" == -* ]]; then
+        log_error \
+            "Invalid GitHub key file path: ${github_key_file:-<empty>}"
         exit 2
     fi
 
@@ -131,6 +141,31 @@ check_validsig_fingerprint() {
     ' <<< "${status_output}"
 }
 
+is_github_https_url() {
+    local url="${1:-}"
+    local LC_ALL=C
+    local re='^https://github\.com/[^[:space:]/?#@]+/[^[:space:]/?#@]+/?$'
+
+    [[ "${url}" =~ ${re} ]]
+}
+
+log_git_verify_failure_details() {
+    local raw_status="${1:-}"
+
+    if [[ -z "${raw_status}" ]]; then
+        log_error \
+            "No GPG signature status output (commit may be unsigned)"
+        return 0
+    fi
+
+    local line=""
+    while IFS= read -r line; do
+        if [[ -n "${line}" ]]; then
+            log_error "GPG status: ${line}"
+        fi
+    done <<< "${raw_status}"
+}
+
 verify_fetched_commit() {
     local commit_hash="${1}"
 
@@ -154,6 +189,32 @@ verify_fetched_commit() {
         return 1
     fi
 
+    if is_github_https_url "${repo_url}"; then
+        if [[ ! -f "${github_key_file}" ]]; then
+            log_error \
+                "GitHub OpenPGP key file not found: ${github_key_file}"
+            cleanup_gnupghome
+            return 1
+        fi
+        if ! gpg --batch --homedir "${active_gnupghome}" --import --quiet \
+            -- "${github_key_file}"; then
+            log_error \
+                "Failed to import OpenPGP key file: ${github_key_file}"
+            cleanup_gnupghome
+            return 1
+        fi
+        local github_fprs=""
+        github_fprs="$(extract_primary_fingerprints \
+            "${active_gnupghome}" "${github_key_file}")" || true
+        if [[ -z "${github_fprs}" ]]; then
+            log_error \
+                "No primary OpenPGP fingerprints found in ${github_key_file}"
+            cleanup_gnupghome
+            return 1
+        fi
+        expected_fprs="${expected_fprs}"$'\n'"${github_fprs}"
+    fi
+
     local raw_status=""
     local git_rc=0
     raw_status="$(GNUPGHOME="${active_gnupghome}" git -C "${repo_dir}" \
@@ -165,12 +226,14 @@ verify_fetched_commit() {
     if (( git_rc != 0 )); then
         log_error \
             "OpenPGP commit verification failed for ${commit_hash}"
+        log_git_verify_failure_details "${raw_status}"
         return 1
     fi
 
     if ! check_validsig_fingerprint "${raw_status}" "${expected_fprs}"; then
         log_error \
-            "Commit ${commit_hash} did not match any pinned key in ${key_file}"
+            "Commit ${commit_hash} did not match any pinned key"
+        log_git_verify_failure_details "${raw_status}"
         return 1
     fi
 }
