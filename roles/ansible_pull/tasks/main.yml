@@ -15,6 +15,22 @@
     group: root
     mode: '0644'
 
+- name: Create /usr/local/bin
+  ansible.builtin.file:
+    path: /usr/local/bin
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Copy ansible-pull-check.sh to /usr/local/bin
+  ansible.builtin.copy:
+    src: ansible-pull-check.sh
+    dest: /usr/local/bin/ansible-pull-check.sh
+    owner: root
+    group: root
+    mode: '0755'
+
 - name: Create /usr/local/sbin
   ansible.builtin.file:
     path: /usr/local/sbin
