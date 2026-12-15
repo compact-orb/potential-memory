@@ -19,6 +19,7 @@
   loop:
     - binpkg.asc
     - automatic-journey-repo.asc
+    - compact-orb-overlay.asc
 
 # GnuPG binpkg verification
 
@@ -102,7 +103,10 @@
       [guru]
       location = /var/db/repos/guru
       sync-type = git
-      sync-uri = https://github.com/gentoo/guru.git
+      sync-uri = https://github.com/compact-orb/guru.git
+      sync-git-verify-commit-signature = yes
+      sync-openpgp-key-path = /etc/portage/keys/compact-orb-overlay.asc
+      sync-openpgp-key-refresh = false-nowarn
     owner: root
     group: root
     mode: '0644'
@@ -114,7 +118,10 @@
       [steam-overlay]
       location = /var/db/repos/steam-overlay
       sync-type = git
-      sync-uri = https://github.com/anyc/steam-overlay.git
+      sync-uri = https://github.com/compact-orb/steam-overlay.git
+      sync-git-verify-commit-signature = yes
+      sync-openpgp-key-path = /etc/portage/keys/compact-orb-overlay.asc
+      sync-openpgp-key-refresh = false-nowarn
     owner: root
     group: root
     mode: '0644'
@@ -127,6 +134,61 @@
       location = /var/db/repos/gentoo-zh
       sync-type = git
       sync-uri = https://github.com/compact-orb/gentoo-zh.git
+      sync-git-verify-commit-signature = yes
+      sync-openpgp-key-path = /etc/portage/keys/compact-orb-overlay.asc
+      sync-openpgp-key-refresh = false-nowarn
+    owner: root
+    group: root
+    mode: '0644'
+
+# Community overlay package masking
+
+- name: Create /etc/portage/package.mask and package.unmask
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /etc/portage/package.mask
+    - /etc/portage/package.unmask
+
+- name: Mask all packages from community overlays by default
+  ansible.builtin.copy:
+    dest: /etc/portage/package.mask/overlays
+    content: |
+      # Default-deny all packages from unverified community overlays.
+      # Explicit allowlist entries live in package.unmask/overlays.
+      */*::guru
+      */*::steam-overlay
+      */*::gentoo-zh
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Unmask allowlisted community overlay packages
+  ansible.builtin.copy:
+    dest: /etc/portage/package.unmask/overlays
+    content: |
+      # Explicit allowlist of community overlay packages and transitive
+      # dependencies required by config/packages/* and automatic-journey profiles.
+      # Keep synchronized with fluffy-couscous/portage/install/package.unmask/overlays.
+
+      # ::guru
+      dev-python/icoextract::guru
+      dev-vcs/fvs2::guru
+      games-util/bottles::guru
+      games-util/umu-launcher::guru
+      media-gfx/vkbasalt-cli::guru
+
+      # ::steam-overlay
+      games-util/steam-launcher::steam-overlay
+
+      # ::gentoo-zh
+      app-editors/antigravity::gentoo-zh
+      app-editors/antigravity-ide::gentoo-zh
+      dev-util/antigravity-cli::gentoo-zh
     owner: root
     group: root
     mode: '0644'
