@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+set -euo pipefail
+IFS=$'\n\t'
+
+ansible_playbook_bin="/usr/bin/ansible-playbook"
+repo_dir="/var/lib/ansible/potential-memory"
+key_file="/etc/ansible/repo.asc"
+playbook="local.yml"
+git_ref="HEAD"
+repo_url="https://github.com/compact-orb/potential-memory.git"
+
+active_gnupghome=""
+
+log_info() {
+    printf '%s\n' "${1}"
+}
+
+log_error() {
+    printf 'ERROR: %s\n' "${1}" >&2
+}
+
+cleanup_gnupghome() {
+    if [[ -n "${active_gnupghome}" ]]; then
+        gpgconf --homedir "${active_gnupghome}" --kill all 2>/dev/null || true
+        rm --force --recursive -- "${active_gnupghome}"
+        active_gnupghome=""
+    fi
+}
+
+trap cleanup_gnupghome EXIT
+
+parse_args() {
+    while (( $# > 0 )); do
+        case "${1}" in
+            --ansible-playbook=*)
+                ansible_playbook_bin="${1#*=}"
+                ;;
+            --directory=*)
+                repo_dir="${1#*=}"
+                ;;
+            --key-file=*)
+                key_file="${1#*=}"
+                ;;
+            --playbook=*)
+                playbook="${1#*=}"
+                ;;
+            --ref=*)
+                git_ref="${1#*=}"
+                ;;
+            --url=*)
+                repo_url="${1#*=}"
+                ;;
+            *)
+                log_error "Unknown argument: ${1}"
+                exit 2
+                ;;
+        esac
+        shift
+    done
+}
+
+validate_inputs() {
+    if [[ -z "${repo_dir}" || "${repo_dir}" == -* ]]; then
+        log_error "Invalid repository directory: ${repo_dir:-<empty>}"
+        exit 2
+    fi
+
+    if [[ -z "${repo_url}" || "${repo_url}" == -* ]]; then
+        log_error "Invalid repository URL: ${repo_url:-<empty>}"
+        exit 2
+    fi
+
+    if [[ -z "${git_ref}" || "${git_ref}" == -* ]]; then
+        log_error "Invalid Git ref: ${git_ref:-<empty>}"
+        exit 2
+    fi
+
+    if [[ -z "${playbook}" || "${playbook}" == -* || \
+        "${playbook}" == /* || "${playbook}" == *..* ]]; then
+        log_error "Invalid playbook path: ${playbook:-<empty>}"
+        exit 2
+    fi
+
+    if [[ -z "${key_file}" || ! -f "${key_file}" ]]; then
+        log_error "Verification key file not found: ${key_file:-<empty>}"
+        exit 1
+    fi
+}
+
+extract_primary_fingerprints() {
+    local gnupg_dir="${1}"
+    local pinned_key_file="${2}"
+
+    gpg --batch --homedir "${gnupg_dir}" --show-keys --with-colons \
+        -- "${pinned_key_file}" | \
+        awk -F: '
+            $1 == "pub" { want_fpr = 1; next }
+            $1 == "sub" { want_fpr = 0; next }
+            want_fpr && $1 == "fpr" { print $10; want_fpr = 0 }
+        '
+}
+
+check_validsig_fingerprint() {
+    local status_output="${1}"
+    local expected_fprs="${2}"
+
+    if [[ -z "${expected_fprs}" ]]; then
+        return 1
+    fi
+
+    awk -v expected="${expected_fprs}" '
+        BEGIN {
+            n = split(expected, arr, "\n")
+            for (i = 1; i <= n; i++) {
+                if (arr[i] != "") {
+                    allowed[arr[i]] = 1
+                }
+            }
+            matched = 0
+        }
+        $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
+            fpr = ($12 != "" ? $12 : $3)
+            if (fpr in allowed) {
+                matched = 1
+                exit 0
+            }
+        }
+        END {
+            exit (matched ? 0 : 1)
+        }
+    ' <<< "${status_output}"
+}
+
+verify_fetched_commit() {
+    local commit_hash="${1}"
+
+    active_gnupghome="$(mktemp --directory --tmpdir \
+        "verified-ansible-pull-gpg.XXXXXX")"
+    chmod 0700 -- "${active_gnupghome}"
+
+    if ! gpg --batch --homedir "${active_gnupghome}" --import --quiet \
+        -- "${key_file}"; then
+        log_error "Failed to import OpenPGP key file: ${key_file}"
+        cleanup_gnupghome
+        return 1
+    fi
+
+    local expected_fprs=""
+    expected_fprs="$(extract_primary_fingerprints \
+        "${active_gnupghome}" "${key_file}")" || true
+    if [[ -z "${expected_fprs}" ]]; then
+        log_error "No primary OpenPGP fingerprints found in ${key_file}"
+        cleanup_gnupghome
+        return 1
+    fi
+
+    local raw_status=""
+    local git_rc=0
+    raw_status="$(GNUPGHOME="${active_gnupghome}" git -C "${repo_dir}" \
+        -c safe.directory="${repo_dir}" \
+        verify-commit --raw "${commit_hash}" 2>&1)" || git_rc="${?}"
+
+    cleanup_gnupghome
+
+    if (( git_rc != 0 )); then
+        log_error \
+            "OpenPGP commit verification failed for ${commit_hash}"
+        return 1
+    fi
+
+    if ! check_validsig_fingerprint "${raw_status}" "${expected_fprs}"; then
+        log_error \
+            "Commit ${commit_hash} did not match any pinned key in ${key_file}"
+        return 1
+    fi
+}
+
+main() {
+    parse_args "$@"
+    validate_inputs
+
+    if [[ ! -d "${repo_dir}/.git" ]]; then
+        mkdir --parents -- "${repo_dir}"
+        git -C "${repo_dir}" init --quiet
+    fi
+
+    if ! git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
+        fetch --depth=1 --no-tags --quiet -- "${repo_url}" "${git_ref}"; then
+        log_error "Failed to fetch ${git_ref} from ${repo_url}"
+        exit 1
+    fi
+
+    local fetched_commit=""
+    fetched_commit="$(git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
+        rev-parse --quiet --verify "FETCH_HEAD^{commit}")" || true
+    if [[ ! "${fetched_commit}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+        log_error "FETCH_HEAD did not resolve to a valid commit hash"
+        exit 1
+    fi
+
+    verify_fetched_commit "${fetched_commit}"
+
+    local current_head=""
+    current_head="$(git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
+        rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null)" || true
+
+    local stamp_file="${repo_dir}/.git/verified-ansible-pull-applied"
+    local last_applied=""
+    if [[ -f "${stamp_file}" ]]; then
+        last_applied="$(<"${stamp_file}")"
+    fi
+
+    if [[ -n "${current_head}" && "${current_head}" == "${fetched_commit}" && \
+        "${last_applied}" == "${fetched_commit}" ]]; then
+        log_info "Already at verified commit ${fetched_commit}; skipping run"
+        exit 0
+    fi
+
+    git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
+        checkout --detach --force --quiet "${fetched_commit}"
+
+    if [[ ! -f "${repo_dir}/${playbook}" ]]; then
+        log_error "Playbook not found after checkout: ${repo_dir}/${playbook}"
+        exit 1
+    fi
+
+    log_info "Running ${playbook} at verified commit ${fetched_commit}"
+    (
+        cd -- "${repo_dir}"
+        "${ansible_playbook_bin}" \
+            --connection=local \
+            --inventory=localhost, \
+            -- "${playbook}"
+    )
+
+    printf '%s\n' "${fetched_commit}" > "${stamp_file}"
+}
+
+main "$@"
