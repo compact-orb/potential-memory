@@ -99,13 +99,34 @@
     group: root
     mode: '0750'
 
-- name: Allow passwordless sudo for wheel group
+- name: Configure sudo for wheel group
   ansible.builtin.copy:
-    content: "%wheel ALL=(ALL:ALL) NOPASSWD: ALL\n"
+    content: |
+      Defaults env_keep += "SSH_AUTH_SOCK"
+      %wheel ALL=(ALL:ALL) ALL
     dest: /etc/sudoers.d/wheel
     owner: root
     group: root
     mode: '0440'
+    validate: /usr/sbin/visudo --check --file=%s
+
+- name: Configure /etc/security/authorized_keys for sudo
+  ansible.builtin.copy:
+    content: >-
+      {{ (sudo_ssh_authorized_keys | join('\n') ~ '\n')
+         if sudo_ssh_authorized_keys else '' }}
+    dest: /etc/security/authorized_keys
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Configure PAM for sudo with pam_ssh_agent_auth
+  ansible.builtin.copy:
+    src: pam-sudo
+    dest: /etc/pam.d/sudo
+    owner: root
+    group: root
+    mode: '0644'
 
 - name: Create /etc/sysctl.d
   ansible.builtin.file:
