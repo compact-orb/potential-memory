@@ -1,11 +1,14 @@
 ---
-- name: Reinstall and reload AppArmor profiles
+- name: Reinstall AppArmor profiles
   ansible.builtin.command:
-    cmd: >-
-      aa-install --install{{ ' --no-reload' if not systemd_is_booted else '' }}
+    cmd: aa-install --install --no-reload
   environment:
     DISTRIBUTION: arch
   changed_when: true
+  when: >-
+    not (_apparmor_initial_install is defined
+    and _apparmor_initial_install.changed)
+  notify: Reload AppArmor profiles
 
 - name: Reload AppArmor profiles
   ansible.builtin.command:
