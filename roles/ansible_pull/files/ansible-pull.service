@@ -3,9 +3,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/ansible-pull \
+ExecStart=/usr/local/sbin/verified-ansible-pull \
     --directory=/var/lib/ansible/potential-memory \
-    --only-if-changed \
+    --key-file=/etc/ansible/repo.asc \
     --url=https://github.com/compact-orb/potential-memory.git
 LockPersonality=yes
 MemoryDenyWriteExecute=yes

@@ -1,4 +1,36 @@
 ---
+- name: Create /etc/ansible
+  ansible.builtin.file:
+    path: /etc/ansible
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Copy repo.asc to /etc/ansible
+  ansible.builtin.copy:
+    src: repo.asc
+    dest: /etc/ansible/repo.asc
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Create /usr/local/sbin
+  ansible.builtin.file:
+    path: /usr/local/sbin
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Copy verified-ansible-pull to /usr/local/sbin
+  ansible.builtin.copy:
+    src: verified-ansible-pull
+    dest: /usr/local/sbin/verified-ansible-pull
+    owner: root
+    group: root
+    mode: '0755'
+
 - name: Copy ansible-pull service to /etc/systemd/system
   ansible.builtin.copy:
     src: ansible-pull.service
