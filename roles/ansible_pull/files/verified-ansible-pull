@@ -11,6 +11,7 @@ git_ref="HEAD"
 repo_url="https://github.com/compact-orb/potential-memory.git"
 
 active_gnupghome=""
+verified_sig_ts=""
 
 log_info() {
     printf '%s\n' "${1}"
@@ -127,16 +128,27 @@ check_validsig_fingerprint() {
                 }
             }
             matched = 0
+            valid_ts = 0
         }
         $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
             fpr = ($12 != "" ? $12 : $3)
             if (fpr in allowed) {
                 matched = 1
-                exit 0
+                if ($5 ~ /^[0-9]+$/) {
+                    print $5
+                    valid_ts = 1
+                }
+                exit
             }
         }
         END {
-            exit (matched ? 0 : 1)
+            if (!matched) {
+                exit 1
+            }
+            if (!valid_ts) {
+                exit 2
+            }
+            exit 0
         }
     ' <<< "${status_output}"
 }
@@ -168,6 +180,7 @@ log_git_verify_failure_details() {
 
 verify_fetched_commit() {
     local commit_hash="${1}"
+    verified_sig_ts=""
 
     active_gnupghome="$(mktemp --directory --tmpdir \
         "verified-ansible-pull-gpg.XXXXXX")"
@@ -230,12 +243,24 @@ verify_fetched_commit() {
         return 1
     fi
 
-    if ! check_validsig_fingerprint "${raw_status}" "${expected_fprs}"; then
+    local sig_ts=""
+    local sig_rc=0
+    sig_ts="$(check_validsig_fingerprint \
+        "${raw_status}" "${expected_fprs}")" || sig_rc="${?}"
+    if (( sig_rc == 1 )); then
         log_error \
             "Commit ${commit_hash} did not match any pinned key"
         log_git_verify_failure_details "${raw_status}"
         return 1
     fi
+    if (( sig_rc != 0 )) || [[ ! "${sig_ts}" =~ ^[0-9]+$ ]]; then
+        log_error \
+            "Commit ${commit_hash} has missing or invalid signature timestamp"
+        log_git_verify_failure_details "${raw_status}"
+        return 1
+    fi
+
+    verified_sig_ts="${sig_ts}"
 }
 
 main() {
@@ -247,8 +272,13 @@ main() {
         git -C "${repo_dir}" init --quiet
     fi
 
+    local -a fetch_args=(--no-tags --quiet)
+    if [[ -f "${repo_dir}/.git/shallow" ]]; then
+        fetch_args+=(--unshallow)
+    fi
+
     if ! git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
-        fetch --depth=1 --no-tags --quiet -- "${repo_url}" "${git_ref}"; then
+        fetch "${fetch_args[@]}" -- "${repo_url}" "${git_ref}"; then
         log_error "Failed to fetch ${git_ref} from ${repo_url}"
         exit 1
     fi
@@ -273,10 +303,43 @@ main() {
         last_applied="$(<"${stamp_file}")"
     fi
 
+    local ts_stamp_file="${repo_dir}/.git/verified-ansible-pull-applied-ts"
+    local last_applied_ts=""
+    if [[ -f "${ts_stamp_file}" ]]; then
+        last_applied_ts="$(<"${ts_stamp_file}")"
+        if [[ ! "${last_applied_ts}" =~ ^[0-9]+$ ]]; then
+            log_error "Invalid applied signature timestamp in ${ts_stamp_file}"
+            exit 1
+        fi
+    fi
+
+    if [[ -n "${last_applied_ts}" ]] && \
+        (( 10#${verified_sig_ts} < 10#${last_applied_ts} )); then
+        local ts_err="Refusing signature timestamp rollback for "
+        ts_err+="${fetched_commit} (${verified_sig_ts} < ${last_applied_ts})"
+        log_error "${ts_err}"
+        exit 1
+    fi
+
     if [[ -n "${current_head}" && "${current_head}" == "${fetched_commit}" && \
         "${last_applied}" == "${fetched_commit}" ]]; then
+        if [[ ! -f "${ts_stamp_file}" ]]; then
+            printf '%s\n' "${verified_sig_ts}" > "${ts_stamp_file}"
+        fi
         log_info "Already at verified commit ${fetched_commit}; skipping run"
         exit 0
+    fi
+
+    if [[ -n "${current_head}" && \
+        "${current_head}" != "${fetched_commit}" ]]; then
+        if ! git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
+            merge-base --is-ancestor "${current_head}" \
+            "${fetched_commit}"; then
+            local ff_err="Refusing non-fast-forward update from "
+            ff_err+="${current_head} to ${fetched_commit}"
+            log_error "${ff_err}"
+            exit 1
+        fi
     fi
 
     git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
@@ -297,6 +360,7 @@ main() {
     )
 
     printf '%s\n' "${fetched_commit}" > "${stamp_file}"
+    printf '%s\n' "${verified_sig_ts}" > "${ts_stamp_file}"
 }
 
 main "$@"
