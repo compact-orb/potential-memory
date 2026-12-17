@@ -104,7 +104,7 @@
     content: |
       # Defaults env_keep += "SSH_AUTH_SOCK"
       # %wheel ALL=(ALL:ALL) ALL
-      %wheel ALL=(ALL:ALL) NOPASSWD: ALL\n
+      %wheel ALL=(ALL:ALL) NOPASSWD: ALL
     dest: /etc/sudoers.d/wheel
     owner: root
     group: root
