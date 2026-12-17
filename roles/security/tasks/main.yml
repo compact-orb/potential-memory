@@ -113,9 +113,8 @@
 
 - name: Configure /etc/security/authorized_keys for sudo
   ansible.builtin.copy:
-    content: >-
-      {{ (sudo_ssh_authorized_keys | join('\n') ~ '\n')
-         if sudo_ssh_authorized_keys else '' }}
+    content: "{{ (sudo_ssh_authorized_keys | join('\n') ~ '\n')
+      if sudo_ssh_authorized_keys else '' }}"
     dest: /etc/security/authorized_keys
     owner: root
     group: root
