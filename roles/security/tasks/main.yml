@@ -102,8 +102,9 @@
 - name: Configure sudo for wheel group
   ansible.builtin.copy:
     content: |
-      Defaults env_keep += "SSH_AUTH_SOCK"
-      %wheel ALL=(ALL:ALL) ALL
+      # Defaults env_keep += "SSH_AUTH_SOCK"
+      # %wheel ALL=(ALL:ALL) ALL
+      %wheel ALL=(ALL:ALL) NOPASSWD: ALL\n
     dest: /etc/sudoers.d/wheel
     owner: root
     group: root
