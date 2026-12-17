@@ -90,8 +90,14 @@
   register: _apparmor_initial_install
   notify: Reload AppArmor profiles
 
-- name: Enable and start apparmor.service
+- name: Enable apparmor.service
   ansible.builtin.systemd_service:
     name: apparmor.service
     enabled: true
-    state: "{{ 'started' if systemd_is_booted else omit }}"
+
+- name: Start apparmor.service
+  ansible.builtin.systemd_service:
+    name: apparmor.service
+    state: started
+  when: systemd_is_booted
+  register: _apparmor_service_start
