@@ -2,4 +2,4 @@
 # Add personal SSH public keys for pam_ssh_agent_auth sudo authentication:
 # sudo_ssh_authorized_keys:
 #   - "ssh-ed25519 AAAA... user@host"
-sudo_ssh_authorized_keys: []
+sudo_ssh_authorized_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH5i3KN3hLBsCu2xVSVwgPlycWTwL4oObjbtZ4gwC3FA"]
