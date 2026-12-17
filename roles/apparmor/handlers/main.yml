@@ -8,10 +8,17 @@
   when: >-
     not (_apparmor_initial_install is defined
     and _apparmor_initial_install.changed)
+  register: _apparmor_reinstall
   notify: Reload AppArmor profiles
 
 - name: Reload AppArmor profiles
   ansible.builtin.command:
     cmd: /usr/share/apparmor/apparmor_load.sh
   changed_when: true
-  when: systemd_is_booted
+  when:
+    - systemd_is_booted
+    - >-
+      not (_apparmor_service_start is defined
+      and _apparmor_service_start.changed)
+      or (_apparmor_reinstall is defined
+      and _apparmor_reinstall.changed)
