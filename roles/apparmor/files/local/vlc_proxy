@@ -1,0 +1,3 @@
+# Allow libproxy netlink and GSettings schema reads
+network netlink raw,
+/usr/share/glib-2.0/schemas/gschemas.compiled r,

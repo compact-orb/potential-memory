@@ -1,0 +1,2 @@
+# Allow Gentoo auditd state file under /run/audit/
+owner @{run}/audit/auditd.state rw,

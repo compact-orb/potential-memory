@@ -19,6 +19,8 @@
     - /etc/apparmor/flags.d
     - /etc/apparmor.d/local
     - /etc/apparmor.d/abstractions/authentication.d
+    - /etc/apparmor.d/tunables/alias.d
+    - /etc/apparmor.d/tunables/path/core.d
 
 - name: Copy /etc/apparmor/modes
   ansible.builtin.copy:
@@ -27,7 +29,6 @@
     owner: root
     group: root
     mode: '0644'
-  notify: Reinstall AppArmor profiles
 
 - name: Copy AppArmor flag overrides to /etc/apparmor/flags.d
   ansible.builtin.copy:
@@ -36,7 +37,11 @@
     owner: root
     group: root
     mode: '0644'
-  notify: Reinstall AppArmor profiles
+
+- name: Remove old AppArmor flag overrides
+  ansible.builtin.file:
+    path: /etc/apparmor/flags.d/10-debian.conf
+    state: absent
 
 - name: Copy /etc/apparmor/parser.conf
   ansible.builtin.copy:
@@ -51,6 +56,33 @@
   ansible.builtin.copy:
     src: abstractions/gentoo.conf
     dest: /etc/apparmor.d/abstractions/authentication.d/gentoo.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload AppArmor profiles
+
+- name: Copy Gentoo AppArmor binary aliases
+  ansible.builtin.copy:
+    src: tunables/alias.d/gentoo
+    dest: /etc/apparmor.d/tunables/alias.d/gentoo
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload AppArmor profiles
+
+- name: Copy Gentoo AppArmor pager tunable
+  ansible.builtin.copy:
+    src: tunables/path/core.d/gentoo.conf
+    dest: /etc/apparmor.d/tunables/path/core.d/gentoo.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload AppArmor profiles
+
+- name: Copy verified-ansible-pull AppArmor profile
+  ansible.builtin.copy:
+    src: profiles/verified-ansible-pull
+    dest: /etc/apparmor.d/verified-ansible-pull
     owner: root
     group: root
     mode: '0644'
@@ -85,9 +117,10 @@
     cmd: aa-install --install --no-reload
   environment:
     DISTRIBUTION: arch
-  args:
-    creates: /etc/apparmor/install.db
-  register: _apparmor_initial_install
+  register: _apparmor_install
+  changed_when: >-
+    '0 added, 0 updated,' not in _apparmor_install.stdout
+    or 'Removed ' in _apparmor_install.stdout
   notify: Reload AppArmor profiles
 
 - name: Enable apparmor.service

@@ -1,0 +1,11 @@
+# Allow verified-ansible-pull and its child tools (git, gpg, ansible) to run
+# under ansible-pull.service's NoNewPrivileges=yes without hitting profile
+# transition denials.
+
+abi <abi/5.0>,
+
+include <tunables/global>
+
+profile verified-ansible-pull /usr/local/sbin/verified-ansible-pull flags=(attach_disconnected) {
+  allow all,
+}

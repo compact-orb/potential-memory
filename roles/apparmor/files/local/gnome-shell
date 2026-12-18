@@ -1,0 +1,3 @@
+# Allow reading Chromium AppIndicator tray icons in /tmp
+owner @{tmp}/org.chromium.Chromium.@{rand6}/ r,
+owner @{tmp}/org.chromium.Chromium.@{rand6}/*.@{icon_ext} r,

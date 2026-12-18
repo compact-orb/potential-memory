@@ -1,0 +1,3 @@
+# Allow reading AppIndicator GNOME Shell extension files
+@{share_dirs}/appindicatorsupport@rgcjonas.gmail.com/*.js r,
+@{share_dirs}/appindicatorsupport@rgcjonas.gmail.com/tools/busAnalyzer.js r,

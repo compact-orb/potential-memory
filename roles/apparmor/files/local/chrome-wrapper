@@ -1,0 +1,2 @@
+# Allow reading Google Chrome defaults file
+/etc/default/google-chrome r,

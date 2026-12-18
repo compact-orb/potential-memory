@@ -1,0 +1,15 @@
+# Allow VLC helpers, Qt6 caches, temp lock files, and block udev metadata
+ptrace read peer=gnome-shell,
+
+@{bin}/ r,
+@{lib}/vlc/vlc-preparser rix,
+@{lib}/vlc/vlc-qt-check rix,
+
+owner @{user_cache_dirs}/vlc/qt{pipeline,shader}cache-*/** rwlk -> @{user_cache_dirs}/vlc/qt{pipeline,shader}cache-*/#@{int},
+
+owner @{tmp}/#@{int} rw,
+owner @{tmp}/vlc.@{rand6}{,.lock,.part} rwlk -> @{tmp}/#@{int},
+
+@{run}/udev/data/b@{int}:@{int} r,
+@{sys}/class/block/ r,
+@{sys}/devices/virtual/block/{dm-*,zram*}/uevent r,
