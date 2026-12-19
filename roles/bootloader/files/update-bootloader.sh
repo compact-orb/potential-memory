@@ -12,9 +12,9 @@ case "$(uname --machine)" in
         ;;
 esac
 
-esp_boot_dir="/boot/EFI/BOOT"
-systemd_boot_dir="/usr/lib/systemd/boot/efi"
-shim_dir="/usr/share/shim"
+esp_boot_dir="${ESP_BOOT_DIR:-/boot/EFI/BOOT}"
+systemd_boot_dir="${SYSTEMD_BOOT_DIR:-/usr/lib/systemd/boot/efi}"
+shim_dir="${SHIM_DIR:-/usr/share/shim}"
 mkdir --parents "${esp_boot_dir}"
 
 systemd_boot_efi=""
@@ -33,6 +33,10 @@ if [[ -f "${shim_dir}/BOOT${efi_arch^^}.EFI" ]]; then
     fi
 elif [[ -n "${systemd_boot_efi}" ]]; then
     cp --force "${systemd_boot_efi}" "${esp_boot_dir}/BOOT${efi_arch^^}.EFI"
+else
+    printf 'ERROR: No shim or systemd-boot EFI binary found for %s\n' \
+        "${efi_arch}" >&2
+    exit 1
 fi
 
 if [[ -n "${systemd_boot_efi}" ]]; then

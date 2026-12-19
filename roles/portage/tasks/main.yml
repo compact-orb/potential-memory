@@ -37,16 +37,20 @@
   register: gpg_import
   changed_when: "'imported: 1' in gpg_import.stderr"
 
-- name: Set ultimate trust for binpkg key
-  ansible.builtin.shell: |
-    fpr=$(gpg --batch --homedir /etc/portage/gnupg \
-      --with-colons --show-keys /etc/portage/keys/binpkg.asc | \
-      awk -F: '/^fpr/ {print $10; exit}')
-    printf "%s\n" "${fpr}:6:" | \
-      gpg --batch --homedir /etc/portage/gnupg --import-ownertrust
-    gpg --batch --homedir /etc/portage/gnupg --check-trustdb
-    chmod ugo+r /etc/portage/gnupg/trustdb.gpg
-    gpgconf --homedir /etc/portage/gnupg --kill all 2> /dev/null || true
+- name: Set ultimate trust for binpkg key  # noqa: no-handler
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      fpr=$(gpg --batch --homedir /etc/portage/gnupg \
+        --with-colons --show-keys /etc/portage/keys/binpkg.asc | \
+        awk -F: '/^fpr/ {print $10; exit}')
+      printf "%s\n" "${fpr}:6:" | \
+        gpg --batch --homedir /etc/portage/gnupg --import-ownertrust
+      gpg --batch --homedir /etc/portage/gnupg --check-trustdb
+      chmod ugo+r /etc/portage/gnupg/trustdb.gpg
+      gpgconf --homedir /etc/portage/gnupg --kill all 2> /dev/null || true
+    executable: /bin/bash
+  changed_when: true
   when: gpg_import.changed
 
 # Ebuild repositories
