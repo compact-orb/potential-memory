@@ -11,12 +11,16 @@
   ansible.builtin.copy:
     src: update-bootloader.sh
     dest: /usr/local/bin/update-bootloader.sh
+    owner: root
+    group: root
     mode: '0755'
 
 - name: Copy update-bootloader.service to /etc/systemd/system
   ansible.builtin.copy:
     src: update-bootloader.service
     dest: /etc/systemd/system/update-bootloader.service
+    owner: root
+    group: root
     mode: '0644'
   notify: Reload systemd manager
 
@@ -24,6 +28,8 @@
   ansible.builtin.copy:
     src: update-bootloader.path
     dest: /etc/systemd/system/update-bootloader.path
+    owner: root
+    group: root
     mode: '0644'
   notify: Reload systemd manager
 

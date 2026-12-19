@@ -23,51 +23,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends --yes \
             ansible-core \
+            ansible-lint \
+            python3-yaml \
             shellcheck \
             yamllint
 
-      - name: Validate Workflow YAML
-        run: |
-          python3 - <<'EOF'
-          import glob
-          import sys
-          import yaml
-
-          paths = sorted(glob.glob(".github/workflows/*.yml"))
-          if not paths:
-              sys.exit("ERROR: No workflow YAML files found")
-          for path in paths:
-              with open(path, encoding="utf-8") as handle:
-                  data = yaml.safe_load(handle)
-              if not isinstance(data, dict):
-                  sys.exit(f"ERROR: {path} did not parse to a YAML mapping")
-          print(f"Validated {len(paths)} workflow YAML files.")
-          EOF
-
-      - name: Check Ansible Playbook Syntax
-        run: |
-          ansible-playbook --syntax-check local.yml
-
-      - name: Lint YAML & Ansible Roles
-        run: |
-          yamllint \
-            -d "{extends: default, rules: {line-length: {max: 120}}}" \
-            local.yml \
-            vars/main.yml \
-            roles/
-
-      - name: Check Shell Scripts
-        run: |
-          scripts=()
-          while IFS= read -r -d '' script; do
-            scripts+=("${script}")
-          done < <(find roles -name '*.sh' -print0)
-          if (( ${#scripts[@]} == 0 )); then
-            echo "ERROR: No .sh files found under roles/" >&2
-            exit 1
-          fi
-          for script in "${scripts[@]}"; do
-            bash -n "${script}"
-          done
-          shellcheck "${scripts[@]}"
-          echo "Checked ${#scripts[@]} shell scripts."
+      - name: Run Lint & Syntax Checks
+        run: ./lint.sh
