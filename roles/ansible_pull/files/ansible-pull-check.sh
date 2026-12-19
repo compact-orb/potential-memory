@@ -38,8 +38,16 @@ remote_head="$(
     awk '$2 == "HEAD" { print $1; exit }' <<< "${remote_output}"
 )"
 
-if [[ -n "${local_head}" && -n "${remote_head}" && \
-    "${local_head}" == "${remote_head}" ]]; then
+stamp_file="${repo_dir}/.git/verified-ansible-pull-applied"
+if [[ ! -f "${stamp_file}" || ! -r "${stamp_file}" ]]; then
+    exit 0
+fi
+
+applied_commit="$(<"${stamp_file}")" || exit 0
+
+if [[ -n "${local_head}" && -n "${applied_commit}" && \
+    -n "${remote_head}" && "${local_head}" == "${remote_head}" && \
+    "${applied_commit}" == "${remote_head}" ]]; then
     exit 1
 fi
 
