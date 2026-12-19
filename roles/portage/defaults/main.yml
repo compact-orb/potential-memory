@@ -1,0 +1,21 @@
+---
+portage_ebuild_repositories:
+  - name: gentoo
+    sync_uri: https://github.com/compact-orb/gentoo-mirror.git
+    sync_openpgp_key_path: /usr/share/openpgp-keys/gentoo-release.asc
+  - name: automatic-journey
+    sync_uri: https://github.com/compact-orb/automatic-journey.git
+    sync_openpgp_key_path: /etc/portage/keys/automatic-journey-repo.asc
+    sync_openpgp_key_refresh: false-nowarn
+  - name: guru
+    sync_uri: https://github.com/compact-orb/guru.git
+    sync_openpgp_key_path: /etc/portage/keys/compact-orb-overlay.asc
+    sync_openpgp_key_refresh: false-nowarn
+  - name: steam-overlay
+    sync_uri: https://github.com/compact-orb/steam-overlay.git
+    sync_openpgp_key_path: /etc/portage/keys/compact-orb-overlay.asc
+    sync_openpgp_key_refresh: false-nowarn
+  - name: gentoo-zh
+    sync_uri: https://github.com/compact-orb/gentoo-zh.git
+    sync_openpgp_key_path: /etc/portage/keys/compact-orb-overlay.asc
+    sync_openpgp_key_refresh: false-nowarn
