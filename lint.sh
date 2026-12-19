@@ -34,7 +34,7 @@ check_shell_scripts() {
         fi
         bash -n "${script}"
     done
-    shellcheck --severity=warning "${scripts[@]}"
+    shellcheck "${scripts[@]}"
     awk '
         length($0) > 80 {
             printf "ERROR: %s:%d exceeds 80 columns (%d)\n",
@@ -67,12 +67,29 @@ EOF
 }
 
 check_ansible() {
-    yamllint local.yml vars/ roles/
-    ansible-lint local.yml
+    yamllint .ansible-lint local.yml vars/ roles/
+    ansible-lint
     ansible-playbook --syntax-check local.yml
 }
+
+run_unit_tests() {
+    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover
+}
+
+lint_only=false
+if [[ "${1:-}" == "--lint-only" ]]; then
+    lint_only=true
+    shift
+fi
+if [[ $# -ne 0 ]]; then
+    echo "Usage: $0 [--lint-only]" >&2
+    exit 2
+fi
 
 check_shell_scripts
 check_workflow_yaml
 check_ansible
+if [[ "${lint_only}" != true ]]; then
+    run_unit_tests
+fi
 echo "All checks passed."

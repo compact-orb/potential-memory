@@ -3,8 +3,6 @@ name: CI
 on:
   pull_request:
   push:
-    branches:
-      - main
 
 permissions:
   contents: read
@@ -29,4 +27,8 @@ jobs:
             yamllint
 
       - name: Run Lint & Syntax Checks
-        run: ./lint.sh
+        run: ./lint.sh --lint-only
+
+      - name: Run Unit Tests
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover
