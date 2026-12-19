@@ -34,20 +34,42 @@
     cmd: >-
       gpg --batch --homedir /etc/portage/gnupg
       --import /etc/portage/keys/binpkg.asc
+  environment:
+    LC_ALL: C
   register: gpg_import
-  changed_when: "'imported: 1' in gpg_import.stderr"
+  changed_when: >-
+    gpg_import.stderr is search('imported:\s*[1-9][0-9]*')
 
 - name: Set ultimate trust for binpkg key
   ansible.builtin.shell: |
-    fpr=$(gpg --batch --homedir /etc/portage/gnupg \
-      --with-colons --show-keys /etc/portage/keys/binpkg.asc | \
-      awk -F: '/^fpr/ {print $10; exit}')
-    printf "%s\n" "${fpr}:6:" | \
-      gpg --batch --homedir /etc/portage/gnupg --import-ownertrust
-    gpg --batch --homedir /etc/portage/gnupg --check-trustdb
-    chmod ugo+r /etc/portage/gnupg/trustdb.gpg
-    gpgconf --homedir /etc/portage/gnupg --kill all 2> /dev/null || true
-  when: gpg_import.changed
+    set -euo pipefail
+    cleanup() {
+      gpgconf --homedir /etc/portage/gnupg --kill all 2> /dev/null || true
+    }
+    trap cleanup EXIT
+    show_output="$(gpg --batch --homedir /etc/portage/gnupg \
+      --with-colons --show-keys /etc/portage/keys/binpkg.asc)"
+    fpr="$(awk -F: '/^fpr:/ {print $10; exit}' <<< "${show_output}")"
+    if [[ -z "${fpr}" ]]; then
+      printf "ERROR: Failed to extract fingerprint from binpkg.asc\n" >&2
+      exit 1
+    fi
+    ownertrust="$(gpg --batch --homedir /etc/portage/gnupg \
+      --export-ownertrust)"
+    if ! grep --fixed-strings --line-regexp --quiet \
+      "${fpr}:6:" <<< "${ownertrust}"; then
+      printf "%s\n" "${fpr}:6:" | \
+        gpg --batch --homedir /etc/portage/gnupg --import-ownertrust
+      gpg --batch --homedir /etc/portage/gnupg --check-trustdb
+      chmod ugo+r /etc/portage/gnupg/trustdb.gpg
+      printf "CHANGED\n"
+    fi
+  args:
+    executable: /bin/bash
+  environment:
+    LC_ALL: C
+  register: gpg_trust
+  changed_when: "'CHANGED' in gpg_trust.stdout"
 
 # Ebuild repositories
 
@@ -70,79 +92,25 @@
 # clone-depth and sync-depth are intentionally omitted below: Portage's git
 # sync module (portage(5) / portage.sync.modules.git.GitSync) defaults both to
 # 1 for non-volatile /var/db/repos/* repos owned by root or portage.
-- name: Configure gentoo ebuild repository
+- name: Configure ebuild repositories
   ansible.builtin.copy:
-    dest: /etc/portage/repos.conf/gentoo.conf
+    dest: "/etc/portage/repos.conf/{{ item.name }}.conf"
     content: |
-      [gentoo]
-      location = /var/db/repos/gentoo
+      [{{ item.name }}]
+      location = /var/db/repos/{{ item.name }}
       sync-type = git
-      sync-uri = https://github.com/compact-orb/gentoo-mirror.git
+      sync-uri = {{ item.sync_uri }}
       sync-git-verify-commit-signature = yes
-      sync-openpgp-key-path = /usr/share/openpgp-keys/gentoo-release.asc
+      sync-openpgp-key-path = {{ item.sync_openpgp_key_path }}
+      {% if item.sync_openpgp_key_refresh is defined %}
+      sync-openpgp-key-refresh = {{ item.sync_openpgp_key_refresh }}
+      {% endif %}
     owner: root
     group: root
     mode: '0644'
-
-- name: Configure automatic-journey ebuild repository
-  ansible.builtin.copy:
-    dest: /etc/portage/repos.conf/automatic-journey.conf
-    content: |
-      [automatic-journey]
-      location = /var/db/repos/automatic-journey
-      sync-type = git
-      sync-uri = https://github.com/compact-orb/automatic-journey.git
-      sync-git-verify-commit-signature = yes
-      sync-openpgp-key-path = /etc/portage/keys/automatic-journey-repo.asc
-      sync-openpgp-key-refresh = false-nowarn
-    owner: root
-    group: root
-    mode: '0644'
-
-- name: Configure guru ebuild repository
-  ansible.builtin.copy:
-    dest: /etc/portage/repos.conf/guru.conf
-    content: |
-      [guru]
-      location = /var/db/repos/guru
-      sync-type = git
-      sync-uri = https://github.com/compact-orb/guru.git
-      sync-git-verify-commit-signature = yes
-      sync-openpgp-key-path = /etc/portage/keys/compact-orb-overlay.asc
-      sync-openpgp-key-refresh = false-nowarn
-    owner: root
-    group: root
-    mode: '0644'
-
-- name: Configure steam-overlay ebuild repository
-  ansible.builtin.copy:
-    dest: /etc/portage/repos.conf/steam-overlay.conf
-    content: |
-      [steam-overlay]
-      location = /var/db/repos/steam-overlay
-      sync-type = git
-      sync-uri = https://github.com/compact-orb/steam-overlay.git
-      sync-git-verify-commit-signature = yes
-      sync-openpgp-key-path = /etc/portage/keys/compact-orb-overlay.asc
-      sync-openpgp-key-refresh = false-nowarn
-    owner: root
-    group: root
-    mode: '0644'
-
-- name: Configure gentoo-zh ebuild repository
-  ansible.builtin.copy:
-    dest: /etc/portage/repos.conf/gentoo-zh.conf
-    content: |
-      [gentoo-zh]
-      location = /var/db/repos/gentoo-zh
-      sync-type = git
-      sync-uri = https://github.com/compact-orb/gentoo-zh.git
-      sync-git-verify-commit-signature = yes
-      sync-openpgp-key-path = /etc/portage/keys/compact-orb-overlay.asc
-      sync-openpgp-key-refresh = false-nowarn
-    owner: root
-    group: root
-    mode: '0644'
+  loop: "{{ portage_ebuild_repositories }}"
+  loop_control:
+    label: "{{ item.name }}"
 
 # Community overlay package masking
 

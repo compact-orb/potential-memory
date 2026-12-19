@@ -11,12 +11,16 @@
   ansible.builtin.copy:
     src: update-bootloader.sh
     dest: /usr/local/bin/update-bootloader.sh
+    owner: root
+    group: root
     mode: '0755'
 
 - name: Copy update-bootloader.service to /etc/systemd/system
   ansible.builtin.copy:
     src: update-bootloader.service
     dest: /etc/systemd/system/update-bootloader.service
+    owner: root
+    group: root
     mode: '0644'
   notify: Reload systemd manager
 
@@ -24,6 +28,8 @@
   ansible.builtin.copy:
     src: update-bootloader.path
     dest: /etc/systemd/system/update-bootloader.path
+    owner: root
+    group: root
     mode: '0644'
   notify: Reload systemd manager
 
@@ -35,6 +41,7 @@
 - name: Enable and start update-bootloader.path
   ansible.builtin.systemd_service:
     name: update-bootloader.path
+    daemon_reload: "{{ systemd_is_booted | bool }}"
     enabled: true
     state: "{{ 'started' if systemd_is_booted else omit }}"
 
@@ -45,6 +52,17 @@
       - '!min'
       - platform
     filter: ansible_architecture
+
+- name: Verify supported host architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['architecture'] is defined
+      - ansible_facts['architecture'] in ['aarch64', 'arm64', 'x86_64', 'amd64']
+    fail_msg: >-
+      Unsupported architecture:
+      {{ ansible_facts['architecture'] | default('undefined') }}.
+      Supported architectures: aarch64, arm64, x86_64, amd64.
+    quiet: true
 
 - name: Run update-bootloader.sh if bootloader EFI binary is missing
   ansible.builtin.command:
