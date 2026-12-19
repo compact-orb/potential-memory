@@ -143,8 +143,9 @@
     dest: /etc/portage/package.unmask/overlays
     content: |
       # Explicit allowlist of community overlay packages and transitive
-      # dependencies required by config/packages/* and automatic-journey profiles.
-      # Keep synchronized with fluffy-couscous/portage/install/package.unmask/overlays.
+      # dependencies required by config/packages/* and automatic-journey
+      # profiles. Keep synchronized with
+      # fluffy-couscous/portage/install/package.unmask/overlays.
 
       # ::guru
       dev-python/icoextract::guru
