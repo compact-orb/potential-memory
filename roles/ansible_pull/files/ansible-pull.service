@@ -3,7 +3,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecCondition=/usr/local/bin/ansible-pull-check.sh
+ExecCondition=/usr/local/bin/ansible-pull-check.sh \
+    --directory=/var/lib/ansible/potential-memory \
+    --url=https://github.com/compact-orb/potential-memory.git
 ExecStart=/usr/local/sbin/verified-ansible-pull \
     --directory=/var/lib/ansible/potential-memory \
     --github-key-file=/etc/ansible/github.asc \
