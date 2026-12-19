@@ -363,4 +363,6 @@ main() {
     printf '%s\n' "${verified_sig_ts}" > "${ts_stamp_file}"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

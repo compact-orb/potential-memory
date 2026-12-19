@@ -41,30 +41,30 @@
     gpg_import.stderr is search('imported:\s*[1-9][0-9]*')
 
 - name: Set ultimate trust for binpkg key
-  ansible.builtin.shell: |
-    set -euo pipefail
-    cleanup() {
-      gpgconf --homedir /etc/portage/gnupg --kill all 2> /dev/null || true
-    }
-    trap cleanup EXIT
-    show_output="$(gpg --batch --homedir /etc/portage/gnupg \
-      --with-colons --show-keys /etc/portage/keys/binpkg.asc)"
-    fpr="$(awk -F: '/^fpr:/ {print $10; exit}' <<< "${show_output}")"
-    if [[ -z "${fpr}" ]]; then
-      printf "ERROR: Failed to extract fingerprint from binpkg.asc\n" >&2
-      exit 1
-    fi
-    ownertrust="$(gpg --batch --homedir /etc/portage/gnupg \
-      --export-ownertrust)"
-    if ! grep --fixed-strings --line-regexp --quiet \
-      "${fpr}:6:" <<< "${ownertrust}"; then
-      printf "%s\n" "${fpr}:6:" | \
-        gpg --batch --homedir /etc/portage/gnupg --import-ownertrust
-      gpg --batch --homedir /etc/portage/gnupg --check-trustdb
-      chmod ugo+r /etc/portage/gnupg/trustdb.gpg
-      printf "CHANGED\n"
-    fi
-  args:
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      cleanup() {
+        gpgconf --homedir /etc/portage/gnupg --kill all 2> /dev/null || true
+      }
+      trap cleanup EXIT
+      show_output="$(gpg --batch --homedir /etc/portage/gnupg \
+        --with-colons --show-keys /etc/portage/keys/binpkg.asc)"
+      fpr="$(awk -F: '/^fpr:/ {print $10; exit}' <<< "${show_output}")"
+      if [[ -z "${fpr}" ]]; then
+        printf "ERROR: Failed to extract fingerprint from binpkg.asc\n" >&2
+        exit 1
+      fi
+      ownertrust="$(gpg --batch --homedir /etc/portage/gnupg \
+        --export-ownertrust)"
+      if ! grep --fixed-strings --line-regexp --quiet \
+        "${fpr}:6:" <<< "${ownertrust}"; then
+        printf "%s\n" "${fpr}:6:" | \
+          gpg --batch --homedir /etc/portage/gnupg --import-ownertrust
+        gpg --batch --homedir /etc/portage/gnupg --check-trustdb
+        chmod ugo+r /etc/portage/gnupg/trustdb.gpg
+        printf "CHANGED\n"
+      fi
     executable: /bin/bash
   environment:
     LC_ALL: C

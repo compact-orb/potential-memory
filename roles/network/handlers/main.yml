@@ -2,6 +2,7 @@
 - name: Apply network sysctl settings
   ansible.builtin.command:
     cmd: /usr/lib/systemd/systemd-sysctl /etc/sysctl.d/99-bbr.conf
+  changed_when: true
   when: systemd_is_booted
 
 - name: Reload NetworkManager

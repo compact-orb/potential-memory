@@ -3,8 +3,6 @@ name: CI
 on:
   pull_request:
   push:
-    branches:
-      - main
 
 permissions:
   contents: read
@@ -23,6 +21,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends --yes \
             ansible-core \
+            ansible-lint \
             shellcheck \
             yamllint
 
@@ -48,26 +47,33 @@ jobs:
         run: |
           ansible-playbook --syntax-check local.yml
 
+      - name: Lint Ansible Playbook & Roles
+        run: |
+          ansible-lint
+
       - name: Lint YAML & Ansible Roles
         run: |
           yamllint \
             -d "{extends: default, rules: {line-length: {max: 120}}}" \
+            .ansible-lint \
             local.yml \
             vars/main.yml \
             roles/
 
       - name: Check Shell Scripts
         run: |
-          scripts=()
+          scripts=(
+            roles/ansible_pull/files/verified-ansible-pull
+          )
           while IFS= read -r -d '' script; do
             scripts+=("${script}")
           done < <(find roles -name '*.sh' -print0)
-          if (( ${#scripts[@]} == 0 )); then
-            echo "ERROR: No .sh files found under roles/" >&2
-            exit 1
-          fi
           for script in "${scripts[@]}"; do
             bash -n "${script}"
           done
           shellcheck "${scripts[@]}"
           echo "Checked ${#scripts[@]} shell scripts."
+
+      - name: Run Unit Tests
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover
