@@ -73,7 +73,9 @@ check_ansible() {
 }
 
 run_unit_tests() {
-    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover
+    local py_bin
+    py_bin="$(find_yaml_python)"
+    PYTHONDONTWRITEBYTECODE=1 "${py_bin}" -m unittest discover
 }
 
 lint_only=false

@@ -16,6 +16,7 @@ jobs:
   ci:
     name: CI
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,8 +24,17 @@ jobs:
 
       - name: Install Validation Tools
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes \
+          apt_opts=(
+            --option=Acquire::Retries=5
+            --option=Acquire::http::Timeout=30
+            --option=Acquire::https::Timeout=30
+            --option=DPkg::Lock::Timeout=60
+          )
+          sudo apt-get "${apt_opts[@]}" update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install \
+            --no-install-recommends \
+            "${apt_opts[@]}" \
+            --yes \
             ansible-core \
             ansible-lint \
             python3-yaml \

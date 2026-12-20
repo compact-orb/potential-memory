@@ -53,6 +53,69 @@ class TestCiWorkflow(unittest.TestCase):
             "${{ github.event_name == 'pull_request' }}",
         )
 
+    def test_all_execution_jobs_declare_timeout_minutes(self) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        self.assertIsInstance(jobs, dict)
+        assert isinstance(jobs, dict)
+
+        exec_jobs = 0
+        for job_id, job in jobs.items():
+            self.assertIsInstance(job, dict)
+            assert isinstance(job, dict)
+            if "uses" in job:
+                continue
+            exec_jobs += 1
+            timeout = job.get("timeout-minutes")
+            self.assertIsInstance(
+                timeout,
+                int,
+                msg=f"Job {job_id} must declare integer timeout-minutes",
+            )
+            self.assertNotIsInstance(timeout, bool)
+            assert isinstance(timeout, int)
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, 60)
+        self.assertGreater(exec_jobs, 0)
+
+    def test_apt_steps_configure_retries_and_noninteractive(self) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        self.assertIsInstance(jobs, dict)
+        assert isinstance(jobs, dict)
+
+        required_tokens = (
+            "Acquire::Retries=5",
+            "Acquire::http::Timeout=30",
+            "Acquire::https::Timeout=30",
+            "DPkg::Lock::Timeout=60",
+            "DEBIAN_FRONTEND=noninteractive",
+        )
+        apt_steps = 0
+        for job_id, job in jobs.items():
+            if not isinstance(job, dict):
+                continue
+            steps = job.get("steps", [])
+            if not isinstance(steps, list):
+                continue
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                run_cmd = step.get("run")
+                if not isinstance(run_cmd, str) or "apt-get" not in run_cmd:
+                    continue
+                apt_steps += 1
+                for token in required_tokens:
+                    self.assertIn(
+                        token,
+                        run_cmd,
+                        msg=(
+                            f"Job {job_id} apt-get step must configure "
+                            f"{token}"
+                        ),
+                    )
+        self.assertGreater(apt_steps, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
