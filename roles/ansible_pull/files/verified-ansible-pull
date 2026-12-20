@@ -14,6 +14,7 @@ repo_url="https://github.com/compact-orb/potential-memory.git"
 active_gnupghome=""
 active_tmp_stamp=""
 commit_already_applied=false
+repo_git_timeout=""
 verified_sig_ts=""
 
 usage() {
@@ -184,6 +185,12 @@ validate_inputs() {
             bin_err+="${ansible_playbook_bin}"
             log_error "${bin_err}"
             exit 1
+        fi
+        if [[ "${ansible_playbook_bin}" != /* ]]; then
+            local bin_dir=""
+            bin_dir="$(cd -- "$(dirname -- "${ansible_playbook_bin}")" \
+                && pwd)"
+            ansible_playbook_bin="${bin_dir%/}/${ansible_playbook_bin##*/}"
         fi
     elif ! type -P -- "${ansible_playbook_bin}" >/dev/null 2>&1; then
         log_error \

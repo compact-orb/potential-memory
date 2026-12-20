@@ -11,6 +11,9 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+CHECK_SCRIPT_PATH = (
+    REPO_ROOT / "roles" / "ansible_pull" / "files" / "ansible-pull-check.sh"
+)
 SCRIPT_PATH = (
     REPO_ROOT / "roles" / "ansible_pull" / "files" / "verified-ansible-pull"
 )
@@ -602,6 +605,79 @@ class TestVerifiedAnsiblePull(unittest.TestCase):
         self.assertFalse(gnupg_dir.exists())
         self.assertFalse(tmp_stamp.exists())
 
+    def test_applied_stamp_contract_with_ansible_pull_check(self) -> None:
+        remote_dir = self.tmp / "integration-remote"
+        _create_git_repo(
+            remote_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        work_dir = self.tmp / "integration-work"
+        log_file = self.tmp / "ansible.log"
+        mock_ansible = self._write_mock_ansible(log_file)
+
+        pull_res = subprocess.run(
+            [
+                str(SCRIPT_PATH),
+                f"--ansible-playbook={mock_ansible}",
+                f"--directory={work_dir}",
+                f"--key-file={self.trusted_pub}",
+                f"--url=file://{remote_dir}",
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(pull_res.returncode, 0, msg=pull_res.stderr)
+        self.assertEqual(
+            len(log_file.read_text(encoding="utf-8").splitlines()), 1
+        )
+
+        check_cmd = [
+            str(CHECK_SCRIPT_PATH),
+            f"--directory={work_dir}",
+            f"--url=file://{remote_dir}",
+        ]
+        skip_res = subprocess.run(
+            check_cmd, capture_output=True, check=False, text=True
+        )
+        self.assertEqual(skip_res.returncode, 1, msg=skip_res.stderr)
+
+        (remote_dir / "local.yml").write_text(
+            "---\n- hosts: localhost\n  tasks: []\n# update\n",
+            encoding="utf-8",
+        )
+        git_env = {
+            **os.environ,
+            "GIT_AUTHOR_EMAIL": "author@example.test",
+            "GIT_AUTHOR_NAME": "Test Author",
+            "GIT_COMMITTER_EMAIL": "author@example.test",
+            "GIT_COMMITTER_NAME": "Test Author",
+            "GNUPGHOME": str(self.trusted_home),
+        }
+        subprocess.run(
+            ["git", "-C", str(remote_dir), "add", "local.yml"],
+            check=True,
+            env=git_env,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(remote_dir),
+                "commit",
+                f"--gpg-sign={self.trusted_fpr}",
+                "--message",
+                "second signed commit",
+                "--quiet",
+            ],
+            check=True,
+            env=git_env,
+        )
+
+        proceed_res = subprocess.run(
+            check_cmd, capture_output=True, check=False, text=True
+        )
+        self.assertEqual(proceed_res.returncode, 0, msg=proceed_res.stderr)
+
     def test_github_https_dual_key_verification_and_cleanup(self) -> None:
         repo_dir = self.tmp / "github-signed-repo"
         commit = _create_git_repo(
@@ -942,6 +1018,46 @@ class TestVerifiedAnsiblePull(unittest.TestCase):
         )
         self.assertEqual(
             ts_stamp_file.read_text(encoding="utf-8").strip(), initial_ts
+        )
+
+    def test_relative_ansible_bin_and_env_repo_git_timeout_isolation(
+        self,
+    ) -> None:
+        remote_dir = self.tmp / "rel-bin-remote"
+        _create_git_repo(
+            remote_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        work_dir = self.tmp / "rel-bin-work"
+        log_file = self.tmp / "ansible.log"
+        bin_dir = self.tmp / "rel-bin"
+        bin_dir.mkdir()
+        mock_ansible = bin_dir / "mock-ansible-playbook"
+        mock_ansible.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f'printf "%s\\n" "$*" >> "{log_file}"\n',
+            encoding="utf-8",
+        )
+        mock_ansible.chmod(0o755)
+
+        env = {**os.environ, "repo_git_timeout": "invalid-duration"}
+        res = subprocess.run(
+            [
+                str(SCRIPT_PATH),
+                "--ansible-playbook=rel-bin/mock-ansible-playbook",
+                f"--directory={work_dir}",
+                f"--key-file={self.trusted_pub}",
+                f"--url=file://{remote_dir}",
+            ],
+            capture_output=True,
+            check=False,
+            cwd=str(self.tmp),
+            env=env,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertEqual(
+            len(log_file.read_text(encoding="utf-8").splitlines()), 1
         )
 
 
