@@ -16,6 +16,20 @@ find_yaml_python() {
     return 1
 }
 
+find_test_python() {
+    local candidate
+    for candidate in python3 /usr/bin/python3; do
+        if command -v "${candidate}" >/dev/null 2>&1 &&
+            "${candidate}" -c 'import jinja2, yaml' 2>/dev/null; then
+            printf '%s\n' "${candidate}"
+            return 0
+        fi
+    done
+    echo "ERROR: python3 with PyYAML (python3-yaml) and Jinja2" \
+        "(python3-jinja2) is required" >&2
+    return 1
+}
+
 check_line_length() {
     awk '
         length($0) > 80 {
@@ -205,7 +219,7 @@ check_ansible() {
 
 run_unit_tests() {
     local py_bin
-    py_bin="$(find_yaml_python)"
+    py_bin="$(find_test_python)"
     PYTHONDONTWRITEBYTECODE=1 "${py_bin}" -m unittest discover
 }
 
