@@ -42,6 +42,7 @@ jobs:
             ansible-lint \
             python3-yaml \
             shellcheck \
+            systemd \
             yamllint
 
       - name: Run Lint & Syntax Checks
