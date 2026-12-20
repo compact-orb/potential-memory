@@ -1,3 +1,4 @@
+---
 name: CI
 
 on:
@@ -6,7 +7,9 @@ on:
     branches: [main]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{
+    github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -45,5 +48,4 @@ jobs:
         run: ./lint.sh --lint-only
 
       - name: Run Unit Tests
-        run: |
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover
+        run: ./lint.sh --tests-only
