@@ -190,9 +190,18 @@ class TestVerifiedAnsiblePull(unittest.TestCase):
     def test_sourcing_loads_helpers_without_running_main(self) -> None:
         snippet = (
             f'source "{SCRIPT_PATH}"\n'
+            "declare -F repo_git >/dev/null\n"
             "declare -F extract_primary_fingerprints >/dev/null\n"
+            "declare -F import_pinned_key >/dev/null\n"
+            "declare -F collect_expected_fingerprints >/dev/null\n"
+            "declare -F verify_commit_in_gnupghome >/dev/null\n"
             "declare -F check_validsig_fingerprint >/dev/null\n"
             "declare -F is_github_https_url >/dev/null\n"
+            "declare -F fetch_target_commit >/dev/null\n"
+            "declare -F check_signature_timestamp_rollback >/dev/null\n"
+            "declare -F check_idempotency_and_backfill >/dev/null\n"
+            "declare -F check_fast_forward_update >/dev/null\n"
+            "declare -F checkout_and_run_playbook >/dev/null\n"
         )
         res = self._run_bash(snippet)
         self.assertEqual(res.returncode, 0, msg=res.stderr)
@@ -592,6 +601,348 @@ class TestVerifiedAnsiblePull(unittest.TestCase):
         self.assertEqual(res.returncode, 42)
         self.assertFalse(gnupg_dir.exists())
         self.assertFalse(tmp_stamp.exists())
+
+    def test_github_https_dual_key_verification_and_cleanup(self) -> None:
+        repo_dir = self.tmp / "github-signed-repo"
+        commit = _create_git_repo(
+            repo_dir, sign_key=(self.untrusted_fpr, self.untrusted_home)
+        )
+
+        accept_snippet = (
+            f'source "{SCRIPT_PATH}"\n'
+            f'repo_dir="{repo_dir}"\n'
+            'repo_url="https://github.com/compact-orb/potential-memory.git"\n'
+            f'key_file="{self.trusted_pub}"\n'
+            f'github_key_file="{self.untrusted_pub}"\n'
+            f'verify_fetched_commit "{commit}"\n'
+            'printf "ts=%s home=%s\\n" "${verified_sig_ts}" '
+            '"${active_gnupghome}"\n'
+        )
+        res = self._run_bash(accept_snippet)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertRegex(res.stdout.strip(), r"^ts=[0-9]+ home=$")
+        self.assertEqual(list(self.tmp.glob("verified-ansible-pull-gpg.*")), [])
+
+        reject_non_github = (
+            f'source "{SCRIPT_PATH}"\n'
+            f'repo_dir="{repo_dir}"\n'
+            f'repo_url="file://{repo_dir}"\n'
+            f'key_file="{self.trusted_pub}"\n'
+            f'github_key_file="{self.untrusted_pub}"\n'
+            f'verify_fetched_commit "{commit}"\n'
+        )
+        non_gh_res = self._run_bash(reject_non_github)
+        self.assertEqual(non_gh_res.returncode, 1)
+        self.assertEqual(list(self.tmp.glob("verified-ansible-pull-gpg.*")), [])
+
+    def test_missing_github_key_file_fails_and_cleans_up(self) -> None:
+        repo_dir = self.tmp / "missing-gh-key-repo"
+        commit = _create_git_repo(
+            repo_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        missing_key = self.tmp / "does-not-exist.asc"
+
+        snippet = (
+            f'source "{SCRIPT_PATH}"\n'
+            f'repo_dir="{repo_dir}"\n'
+            'repo_url="https://github.com/compact-orb/potential-memory.git"\n'
+            f'key_file="{self.trusted_pub}"\n'
+            f'github_key_file="{missing_key}"\n'
+            f'verify_fetched_commit "{commit}"\n'
+        )
+        res = self._run_bash(snippet)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("GitHub OpenPGP key file not found", res.stderr)
+        self.assertEqual(list(self.tmp.glob("verified-ansible-pull-gpg.*")), [])
+
+    def test_unshallow_fetch_on_shallow_clone(self) -> None:
+        remote_dir = self.tmp / "shallow-remote"
+        _create_git_repo(
+            remote_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        git_env = {
+            **os.environ,
+            "GIT_AUTHOR_EMAIL": "author@example.test",
+            "GIT_AUTHOR_NAME": "Test Author",
+            "GIT_COMMITTER_EMAIL": "author@example.test",
+            "GIT_COMMITTER_NAME": "Test Author",
+            "GNUPGHOME": str(self.trusted_home),
+        }
+        (remote_dir / "second.txt").write_text("second\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(remote_dir), "add", "second.txt"],
+            check=True,
+            env=git_env,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(remote_dir),
+                "commit",
+                f"--gpg-sign={self.trusted_fpr}",
+                "--message",
+                "second signed commit",
+                "--quiet",
+            ],
+            check=True,
+            env=git_env,
+        )
+
+        work_dir = self.tmp / "shallow-work"
+        subprocess.run(
+            [
+                "git",
+                "clone",
+                "--depth=1",
+                "--no-local",
+                "--quiet",
+                f"file://{remote_dir}",
+                str(work_dir),
+            ],
+            check=True,
+        )
+        shallow_marker = work_dir / ".git" / "shallow"
+        self.assertTrue(shallow_marker.exists())
+
+        log_file = self.tmp / "ansible.log"
+        mock_ansible = self._write_mock_ansible(log_file)
+        res = subprocess.run(
+            [
+                str(SCRIPT_PATH),
+                f"--ansible-playbook={mock_ansible}",
+                f"--directory={work_dir}",
+                f"--key-file={self.trusted_pub}",
+                f"--url=file://{remote_dir}",
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertFalse(shallow_marker.exists())
+        count = subprocess.run(
+            ["git", "-C", str(work_dir), "rev-list", "--count", "HEAD"],
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout.strip()
+        self.assertEqual(count, "2")
+
+    def test_invalid_ts_stamp_file_exits_one(self) -> None:
+        remote_dir = self.tmp / "bad-ts-remote"
+        _create_git_repo(
+            remote_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        work_dir = self.tmp / "bad-ts-work"
+        log_file = self.tmp / "ansible.log"
+        mock_ansible = self._write_mock_ansible(log_file)
+
+        cmd = [
+            str(SCRIPT_PATH),
+            f"--ansible-playbook={mock_ansible}",
+            f"--directory={work_dir}",
+            f"--key-file={self.trusted_pub}",
+            f"--url=file://{remote_dir}",
+        ]
+        first = subprocess.run(cmd, capture_output=True, check=False, text=True)
+        self.assertEqual(first.returncode, 0, msg=first.stderr)
+
+        ts_stamp = work_dir / ".git" / "verified-ansible-pull-applied-ts"
+        ts_stamp.write_text("corrupted-ts\n", encoding="utf-8")
+
+        second = subprocess.run(
+            cmd, capture_output=True, check=False, text=True
+        )
+        self.assertEqual(second.returncode, 1)
+        self.assertIn("Invalid applied signature timestamp", second.stderr)
+        self.assertEqual(
+            len(log_file.read_text(encoding="utf-8").splitlines()), 1
+        )
+
+    def test_timestamp_stamp_backfill_on_unchanged_commit(self) -> None:
+        remote_dir = self.tmp / "backfill-remote"
+        _create_git_repo(
+            remote_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        work_dir = self.tmp / "backfill-work"
+        log_file = self.tmp / "ansible.log"
+        mock_ansible = self._write_mock_ansible(log_file)
+
+        cmd = [
+            str(SCRIPT_PATH),
+            f"--ansible-playbook={mock_ansible}",
+            f"--directory={work_dir}",
+            f"--key-file={self.trusted_pub}",
+            f"--url=file://{remote_dir}",
+        ]
+        first = subprocess.run(cmd, capture_output=True, check=False, text=True)
+        self.assertEqual(first.returncode, 0, msg=first.stderr)
+
+        ts_stamp = work_dir / ".git" / "verified-ansible-pull-applied-ts"
+        ts_stamp.unlink()
+        self.assertFalse(ts_stamp.exists())
+
+        second = subprocess.run(
+            cmd, capture_output=True, check=False, text=True
+        )
+        self.assertEqual(second.returncode, 0, msg=second.stderr)
+        self.assertIn("skipping run", second.stdout)
+        self.assertTrue(ts_stamp.exists())
+        self.assertRegex(
+            ts_stamp.read_text(encoding="utf-8").strip(), r"^[0-9]+$"
+        )
+        self.assertEqual(
+            len(log_file.read_text(encoding="utf-8").splitlines()), 1
+        )
+
+    def test_validate_inputs_rejects_invalid_args_before_git_or_gpg(
+        self,
+    ) -> None:
+        log_file = self.tmp / "ansible.log"
+        mock_ansible = self._write_mock_ansible(log_file)
+        non_exec = self.tmp / "non-exec-ansible"
+        non_exec.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        non_exec.chmod(0o644)
+        bin_dir = self.tmp / "dir-as-bin"
+        bin_dir.mkdir()
+
+        cases = [
+            ("empty_dir", ["--directory="], 2),
+            ("hyphen_dir", ["--directory=-bad"], 2),
+            ("empty_url", ["--url="], 2),
+            ("hyphen_url", ["--url=-bad"], 2),
+            ("empty_ref", ["--ref="], 2),
+            ("hyphen_ref", ["--ref=-bad"], 2),
+            ("empty_playbook", ["--playbook="], 2),
+            ("hyphen_playbook", ["--playbook=-bad"], 2),
+            ("abs_playbook", ["--playbook=/etc/local.yml"], 2),
+            ("parent_playbook", ["--playbook=../local.yml"], 2),
+            ("empty_gh_key", ["--github-key-file="], 2),
+            ("hyphen_gh_key", ["--github-key-file=-bad"], 2),
+            ("empty_key_file", ["--key-file="], 1),
+            ("missing_key_file", [f"--key-file={self.tmp}/missing.asc"], 1),
+            ("empty_ansible_bin", ["--ansible-playbook="], 2),
+            ("hyphen_ansible_bin", ["--ansible-playbook=-bad"], 2),
+            (
+                "missing_ansible_bin",
+                [f"--ansible-playbook={self.tmp}/no-such-ansible"],
+                1,
+            ),
+            ("non_exec_ansible_bin", [f"--ansible-playbook={non_exec}"], 1),
+            ("dir_ansible_bin", [f"--ansible-playbook={bin_dir}"], 1),
+            (
+                "unresolvable_bare_ansible_bin",
+                ["--ansible-playbook=no-such-ansible-cmd-xyz"],
+                1,
+            ),
+        ]
+        for label, extra_args, expected_rc in cases:
+            with self.subTest(case=label):
+                work_dir = self.tmp / f"work-{label}"
+                cmd = [
+                    str(SCRIPT_PATH),
+                    f"--ansible-playbook={mock_ansible}",
+                    f"--directory={work_dir}",
+                    f"--key-file={self.trusted_pub}",
+                    "--url=file:///nonexistent-remote",
+                    *extra_args,
+                ]
+                res = subprocess.run(
+                    cmd, capture_output=True, check=False, text=True
+                )
+                self.assertEqual(res.returncode, expected_rc, msg=res.stderr)
+                self.assertFalse(work_dir.exists())
+
+    def test_playbook_failure_leaves_stamps_unchanged(self) -> None:
+        remote_dir = self.tmp / "fail-pb-remote"
+        first_commit = _create_git_repo(
+            remote_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        work_dir = self.tmp / "fail-pb-work"
+        fail_flag = self.tmp / "should-fail"
+        log_file = self.tmp / "ansible.log"
+        mock_ansible = self.tmp / "toggle-ansible"
+        mock_ansible.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f'printf "%s\\n" "$*" >> "{log_file}"\n'
+            f'if [[ -f "{fail_flag}" ]]; then exit 1; fi\n',
+            encoding="utf-8",
+        )
+        mock_ansible.chmod(0o755)
+
+        cmd = [
+            str(SCRIPT_PATH),
+            f"--ansible-playbook={mock_ansible}",
+            f"--directory={work_dir}",
+            f"--key-file={self.trusted_pub}",
+            f"--url=file://{remote_dir}",
+        ]
+
+        # Initial run fails: neither stamp file should be written.
+        fail_flag.write_text("1\n", encoding="utf-8")
+        initial_fail = subprocess.run(
+            cmd, capture_output=True, check=False, text=True
+        )
+        self.assertEqual(initial_fail.returncode, 1)
+        stamp_file = work_dir / ".git" / "verified-ansible-pull-applied"
+        ts_stamp_file = work_dir / ".git" / "verified-ansible-pull-applied-ts"
+        self.assertFalse(stamp_file.exists())
+        self.assertFalse(ts_stamp_file.exists())
+
+        # Successful run records both stamps for first_commit.
+        fail_flag.unlink()
+        ok_run = subprocess.run(
+            cmd, capture_output=True, check=False, text=True
+        )
+        self.assertEqual(ok_run.returncode, 0, msg=ok_run.stderr)
+        initial_stamp = stamp_file.read_text(encoding="utf-8").strip()
+        initial_ts = ts_stamp_file.read_text(encoding="utf-8").strip()
+        self.assertEqual(initial_stamp, first_commit)
+        self.assertRegex(initial_ts, r"^[0-9]+$")
+
+        # New signed commit where playbook fails leaves both stamps unchanged.
+        git_env = {
+            **os.environ,
+            "GIT_AUTHOR_EMAIL": "author@example.test",
+            "GIT_AUTHOR_NAME": "Test Author",
+            "GIT_COMMITTER_EMAIL": "author@example.test",
+            "GIT_COMMITTER_NAME": "Test Author",
+            "GNUPGHOME": str(self.trusted_home),
+        }
+        (remote_dir / "update.txt").write_text("update\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(remote_dir), "add", "update.txt"],
+            check=True,
+            env=git_env,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(remote_dir),
+                "commit",
+                f"--gpg-sign={self.trusted_fpr}",
+                "--message",
+                "second commit",
+                "--quiet",
+            ],
+            check=True,
+            env=git_env,
+        )
+
+        fail_flag.write_text("1\n", encoding="utf-8")
+        update_fail = subprocess.run(
+            cmd, capture_output=True, check=False, text=True
+        )
+        self.assertEqual(update_fail.returncode, 1)
+        self.assertEqual(
+            stamp_file.read_text(encoding="utf-8").strip(), initial_stamp
+        )
+        self.assertEqual(
+            ts_stamp_file.read_text(encoding="utf-8").strip(), initial_ts
+        )
 
 
 if __name__ == "__main__":
