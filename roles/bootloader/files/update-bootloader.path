@@ -1,3 +1,6 @@
+[Unit]
+Description=Watch for EFI bootloader binary updates
+
 [Path]
 PathModified=/usr/share/shim/BOOTX64.EFI
 PathModified=/usr/share/shim/BOOTAA64.EFI

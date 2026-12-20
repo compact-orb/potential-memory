@@ -1,3 +1,6 @@
+[Unit]
+Description=Run verified Ansible pull updates periodically
+
 [Timer]
 OnBootSec=10min
 OnUnitActiveSec=1h
