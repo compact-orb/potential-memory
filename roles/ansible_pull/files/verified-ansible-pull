@@ -13,6 +13,8 @@ repo_url="https://github.com/compact-orb/potential-memory.git"
 
 active_gnupghome=""
 active_tmp_stamp=""
+commit_already_applied=false
+repo_git_timeout=""
 verified_sig_ts=""
 
 usage() {
@@ -88,6 +90,17 @@ write_stamp_atomic() {
     active_tmp_stamp=""
 }
 
+repo_git() {
+    local -a cmd=(
+        git -C "${repo_dir}" -c safe.directory="${repo_dir}" "$@"
+    )
+    if [[ -n "${repo_git_timeout:-}" ]]; then
+        timeout --kill-after=10s "${repo_git_timeout}" "${cmd[@]}"
+    else
+        "${cmd[@]}"
+    fi
+}
+
 parse_args() {
     while (( $# > 0 )); do
         case "${1}" in
@@ -155,6 +168,33 @@ validate_inputs() {
 
     if [[ -z "${key_file}" || ! -f "${key_file}" ]]; then
         log_error "Verification key file not found: ${key_file:-<empty>}"
+        exit 1
+    fi
+
+    if [[ -z "${ansible_playbook_bin}" || \
+        "${ansible_playbook_bin}" == -* ]]; then
+        log_error \
+            "Invalid ansible-playbook binary: ${ansible_playbook_bin:-<empty>}"
+        exit 2
+    fi
+
+    if [[ "${ansible_playbook_bin}" == */* ]]; then
+        if [[ ! -f "${ansible_playbook_bin}" || \
+            ! -x "${ansible_playbook_bin}" ]]; then
+            local bin_err="ansible-playbook binary not executable: "
+            bin_err+="${ansible_playbook_bin}"
+            log_error "${bin_err}"
+            exit 1
+        fi
+        if [[ "${ansible_playbook_bin}" != /* ]]; then
+            local bin_dir=""
+            bin_dir="$(cd -- "$(dirname -- "${ansible_playbook_bin}")" \
+                && pwd)"
+            ansible_playbook_bin="${bin_dir%/}/${ansible_playbook_bin##*/}"
+        fi
+    elif ! type -P -- "${ansible_playbook_bin}" >/dev/null 2>&1; then
+        log_error \
+            "ansible-playbook binary not found: ${ansible_playbook_bin}"
         exit 1
     fi
 }
@@ -245,66 +285,59 @@ log_git_verify_failure_details() {
     done <<< "${raw_status}"
 }
 
-# Verify commit signature inside an isolated 0700 GNUPGHOME so host/user
-# keyrings never leak trust into verification.
-verify_fetched_commit() {
-    local commit_hash="${1}"
-    verified_sig_ts=""
+import_pinned_key() {
+    local gnupg_dir="${1}"
+    local pinned_key_file="${2}"
 
-    active_gnupghome="$(mktemp --directory --tmpdir \
-        "verified-ansible-pull-gpg.XXXXXX")"
-    chmod 0700 -- "${active_gnupghome}"
-
-    if ! gpg --batch --homedir "${active_gnupghome}" --import --quiet \
-        -- "${key_file}"; then
-        log_error "Failed to import OpenPGP key file: ${key_file}"
-        cleanup_gnupghome
+    if ! gpg --batch --homedir "${gnupg_dir}" --import --quiet \
+        -- "${pinned_key_file}"; then
+        log_error "Failed to import OpenPGP key file: ${pinned_key_file}"
         return 1
     fi
 
+    local fprs=""
+    fprs="$(extract_primary_fingerprints \
+        "${gnupg_dir}" "${pinned_key_file}")" || true
+    if [[ -z "${fprs}" ]]; then
+        log_error \
+            "No primary OpenPGP fingerprints found in ${pinned_key_file}"
+        return 1
+    fi
+
+    printf '%s\n' "${fprs}"
+}
+
+collect_expected_fingerprints() {
+    local gnupg_dir="${1}"
     local expected_fprs=""
-    expected_fprs="$(extract_primary_fingerprints \
-        "${active_gnupghome}" "${key_file}")" || true
-    if [[ -z "${expected_fprs}" ]]; then
-        log_error "No primary OpenPGP fingerprints found in ${key_file}"
-        cleanup_gnupghome
-        return 1
-    fi
+    expected_fprs="$(import_pinned_key "${gnupg_dir}" "${key_file}")" \
+        || return 1
 
     if is_github_https_url "${repo_url}"; then
         if [[ ! -f "${github_key_file}" ]]; then
             log_error \
                 "GitHub OpenPGP key file not found: ${github_key_file}"
-            cleanup_gnupghome
-            return 1
-        fi
-        if ! gpg --batch --homedir "${active_gnupghome}" --import --quiet \
-            -- "${github_key_file}"; then
-            log_error \
-                "Failed to import OpenPGP key file: ${github_key_file}"
-            cleanup_gnupghome
             return 1
         fi
         local github_fprs=""
-        github_fprs="$(extract_primary_fingerprints \
-            "${active_gnupghome}" "${github_key_file}")" || true
-        if [[ -z "${github_fprs}" ]]; then
-            log_error \
-                "No primary OpenPGP fingerprints found in ${github_key_file}"
-            cleanup_gnupghome
-            return 1
-        fi
+        github_fprs="$(import_pinned_key \
+            "${gnupg_dir}" "${github_key_file}")" || return 1
         expected_fprs="${expected_fprs}"$'\n'"${github_fprs}"
     fi
 
+    printf '%s\n' "${expected_fprs}"
+}
+
+verify_commit_in_gnupghome() {
+    local commit_hash="${1}"
+    local expected_fprs=""
+    expected_fprs="$(collect_expected_fingerprints \
+        "${active_gnupghome}")" || return 1
+
     local raw_status=""
     local git_rc=0
-    raw_status="$(GNUPGHOME="${active_gnupghome}" git -C "${repo_dir}" \
-        -c safe.directory="${repo_dir}" \
+    raw_status="$(GNUPGHOME="${active_gnupghome}" repo_git \
         verify-commit --raw "${commit_hash}" 2>&1)" || git_rc="${?}"
-
-    cleanup_gnupghome
-
     if (( git_rc != 0 )); then
         log_error \
             "OpenPGP commit verification failed for ${commit_hash}"
@@ -332,13 +365,26 @@ verify_fetched_commit() {
     verified_sig_ts="${sig_ts}"
 }
 
-main() {
-    parse_args "$@"
-    validate_inputs
+# Verify commit signature inside an isolated 0700 GNUPGHOME so host/user
+# keyrings never leak trust into verification.
+verify_fetched_commit() {
+    local commit_hash="${1}"
+    local rc=0
+    verified_sig_ts=""
 
+    active_gnupghome="$(mktemp --directory --tmpdir \
+        "verified-ansible-pull-gpg.XXXXXX")"
+    chmod 0700 -- "${active_gnupghome}"
+
+    verify_commit_in_gnupghome "${commit_hash}" || rc="${?}"
+    cleanup_gnupghome
+    return "${rc}"
+}
+
+fetch_target_commit() {
     if [[ ! -d "${repo_dir}/.git" ]]; then
         mkdir --parents -- "${repo_dir}"
-        git -C "${repo_dir}" init --quiet
+        repo_git init --quiet
     fi
 
     local -a fetch_args=(--no-tags --quiet)
@@ -346,88 +392,111 @@ main() {
         fetch_args+=(--unshallow)
     fi
 
-    if ! GIT_TERMINAL_PROMPT=0 timeout --kill-after=10s 300s \
-        git -C "${repo_dir}" \
+    if ! GIT_TERMINAL_PROMPT=0 repo_git_timeout=300s repo_git \
         -c http.lowSpeedLimit=1000 \
         -c http.lowSpeedTime=30 \
-        -c safe.directory="${repo_dir}" \
         fetch "${fetch_args[@]}" -- "${repo_url}" "${git_ref}"; then
         log_error "Failed to fetch ${git_ref} from ${repo_url}"
-        exit 1
+        return 1
     fi
 
     local fetched_commit=""
-    fetched_commit="$(git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
-        rev-parse --quiet --verify "FETCH_HEAD^{commit}")" || true
+    fetched_commit="$(repo_git rev-parse --quiet --verify \
+        "FETCH_HEAD^{commit}")" || true
     if [[ ! "${fetched_commit}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
         log_error "FETCH_HEAD did not resolve to a valid commit hash"
-        exit 1
+        return 1
     fi
 
-    verify_fetched_commit "${fetched_commit}"
+    printf '%s\n' "${fetched_commit}"
+}
 
-    local current_head=""
-    current_head="$(git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
-        rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null)" || true
-
-    # Track last applied commit and monotonic OpenPGP signature timestamp to
-    # prevent replay or rollback attacks even with legitimately signed commits.
-    local stamp_file="${repo_dir}/.git/verified-ansible-pull-applied"
-    local last_applied=""
-    if [[ -f "${stamp_file}" ]]; then
-        last_applied="$(<"${stamp_file}")"
-    fi
-
-    local ts_stamp_file="${repo_dir}/.git/verified-ansible-pull-applied-ts"
+# Track monotonic OpenPGP signature timestamps to prevent replay or rollback
+# attacks even with legitimately signed commits.
+check_signature_timestamp_rollback() {
+    local fetched_commit="${1}"
+    local ts_stamp_file="${2}"
+    local sig_ts="${3}"
     local last_applied_ts=""
+
     if [[ -f "${ts_stamp_file}" ]]; then
         last_applied_ts="$(<"${ts_stamp_file}")"
         if [[ ! "${last_applied_ts}" =~ ^[0-9]+$ ]]; then
-            log_error "Invalid applied signature timestamp in ${ts_stamp_file}"
-            exit 1
+            log_error \
+                "Invalid applied signature timestamp in ${ts_stamp_file}"
+            return 1
         fi
     fi
 
     if [[ -n "${last_applied_ts}" ]] && \
-        (( 10#${verified_sig_ts} < 10#${last_applied_ts} )); then
+        (( 10#${sig_ts} < 10#${last_applied_ts} )); then
         local ts_err="Refusing signature timestamp rollback for "
-        ts_err+="${fetched_commit} (${verified_sig_ts} < ${last_applied_ts}; "
+        ts_err+="${fetched_commit} (${sig_ts} < ${last_applied_ts}; "
         ts_err+="stamp: ${ts_stamp_file}, repo: ${repo_dir}). Verify the "
         ts_err+="remote commit; if intentional, remove ${ts_stamp_file} "
         ts_err+="and retry."
         log_error "${ts_err}"
-        exit 1
+        return 1
     fi
+}
 
-    if [[ -n "${current_head}" && "${current_head}" == "${fetched_commit}" && \
-        "${last_applied}" == "${fetched_commit}" ]]; then
-        if [[ ! -f "${ts_stamp_file}" ]]; then
-            write_stamp_atomic "${ts_stamp_file}" "${verified_sig_ts}"
-        fi
-        log_info "Already at verified commit ${fetched_commit}; skipping run"
-        exit 0
+check_idempotency_and_backfill() {
+    local current_head="${1}"
+    local fetched_commit="${2}"
+    local stamp_file="${3}"
+    local ts_stamp_file="${4}"
+    local sig_ts="${5}"
+    local last_applied=""
+    commit_already_applied=false
+
+    if [[ -f "${stamp_file}" ]]; then
+        last_applied="$(<"${stamp_file}")"
     fi
 
     if [[ -n "${current_head}" && \
-        "${current_head}" != "${fetched_commit}" ]]; then
-        if ! git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
-            merge-base --is-ancestor "${current_head}" \
-            "${fetched_commit}"; then
-            local ff_err="Refusing non-fast-forward update in ${repo_dir} "
-            ff_err+="from ${current_head} to ${fetched_commit}. Verify "
-            ff_err+="upstream history; if intentional, remove ${repo_dir} "
-            ff_err+="(including ${ts_stamp_file}) to re-clone cleanly."
-            log_error "${ff_err}"
-            exit 1
+        "${current_head}" == "${fetched_commit}" && \
+        "${last_applied}" == "${fetched_commit}" ]]; then
+        if [[ ! -f "${ts_stamp_file}" ]]; then
+            write_stamp_atomic "${ts_stamp_file}" "${sig_ts}"
         fi
+        log_info \
+            "Already at verified commit ${fetched_commit}; skipping run"
+        commit_already_applied=true
+    fi
+}
+
+check_fast_forward_update() {
+    local current_head="${1}"
+    local fetched_commit="${2}"
+    local ts_stamp_file="${3}"
+
+    if [[ -z "${current_head}" || \
+        "${current_head}" == "${fetched_commit}" ]]; then
+        return 0
     fi
 
-    git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
-        checkout --detach --force --quiet "${fetched_commit}"
+    if ! repo_git merge-base --is-ancestor "${current_head}" \
+        "${fetched_commit}"; then
+        local ff_err="Refusing non-fast-forward update in ${repo_dir} "
+        ff_err+="from ${current_head} to ${fetched_commit}. Verify "
+        ff_err+="upstream history; if intentional, remove ${repo_dir} "
+        ff_err+="(including ${ts_stamp_file}) to re-clone cleanly."
+        log_error "${ff_err}"
+        return 1
+    fi
+}
+
+checkout_and_run_playbook() {
+    local fetched_commit="${1}"
+    local stamp_file="${2}"
+    local ts_stamp_file="${3}"
+    local sig_ts="${4}"
+
+    repo_git checkout --detach --force --quiet "${fetched_commit}"
 
     if [[ ! -f "${repo_dir}/${playbook}" ]]; then
         log_error "Playbook not found after checkout: ${repo_dir}/${playbook}"
-        exit 1
+        return 1
     fi
 
     log_info "Running ${playbook} at verified commit ${fetched_commit}"
@@ -440,7 +509,37 @@ main() {
     )
 
     write_stamp_atomic "${stamp_file}" "${fetched_commit}"
-    write_stamp_atomic "${ts_stamp_file}" "${verified_sig_ts}"
+    write_stamp_atomic "${ts_stamp_file}" "${sig_ts}"
+}
+
+main() {
+    parse_args "$@"
+    validate_inputs
+
+    local fetched_commit=""
+    fetched_commit="$(fetch_target_commit)"
+    verify_fetched_commit "${fetched_commit}"
+
+    local current_head=""
+    current_head="$(repo_git rev-parse --quiet --verify \
+        "HEAD^{commit}" 2>/dev/null)" || true
+
+    local stamp_file="${repo_dir}/.git/verified-ansible-pull-applied"
+    local ts_stamp_file="${repo_dir}/.git/verified-ansible-pull-applied-ts"
+
+    check_signature_timestamp_rollback \
+        "${fetched_commit}" "${ts_stamp_file}" "${verified_sig_ts}"
+    check_idempotency_and_backfill "${current_head}" "${fetched_commit}" \
+        "${stamp_file}" "${ts_stamp_file}" "${verified_sig_ts}"
+    if [[ "${commit_already_applied}" == true ]]; then
+        exit 0
+    fi
+
+    check_fast_forward_update \
+        "${current_head}" "${fetched_commit}" "${ts_stamp_file}"
+    checkout_and_run_playbook \
+        "${fetched_commit}" "${stamp_file}" "${ts_stamp_file}" \
+        "${verified_sig_ts}"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
