@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+LINT_SCRIPT_PATH = REPO_ROOT / "lint.sh"
 
 
 def _load_ci_workflow() -> dict[object, object]:
@@ -115,6 +117,50 @@ class TestCiWorkflow(unittest.TestCase):
                         ),
                     )
         self.assertGreater(apt_steps, 0)
+
+    def test_unit_test_step_uses_lint_sh_tests_only(self) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        self.assertIsInstance(jobs, dict)
+        assert isinstance(jobs, dict)
+
+        ci_job = jobs.get("ci")
+        self.assertIsInstance(ci_job, dict)
+        assert isinstance(ci_job, dict)
+        steps = ci_job.get("steps")
+        self.assertIsInstance(steps, list)
+        assert isinstance(steps, list)
+
+        run_commands = [
+            step.get("run", "").strip()
+            for step in steps
+            if isinstance(step, dict) and isinstance(step.get("run"), str)
+        ]
+        self.assertIn("./lint.sh --lint-only", run_commands)
+        self.assertIn("./lint.sh --tests-only", run_commands)
+        for cmd in run_commands:
+            self.assertNotIn("python3 -m unittest", cmd)
+
+    def test_lint_sh_rejects_unknown_and_combined_flags(self) -> None:
+        invalid_arg_sets = (
+            ("--unknown",),
+            ("--lint-only", "--tests-only"),
+            ("--tests-only", "--lint-only"),
+            ("--lint-only", "--extra"),
+            ("--tests-only", "--extra"),
+        )
+        for args in invalid_arg_sets:
+            with self.subTest(args=args):
+                res = subprocess.run(
+                    [str(LINT_SCRIPT_PATH), *args],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(res.returncode, 2)
+                self.assertIn("Usage:", res.stderr)
 
 
 if __name__ == "__main__":
