@@ -165,9 +165,15 @@ sudo ansible-pull \
 
 ## Validation
 
-Run the repository's lint checks and unit tests locally:
+Run all lint checks and unit tests together:
+
+```bash
+./lint.sh
+```
+
+Or run lint checks and unit tests separately:
 
 ```bash
 ./lint.sh --lint-only
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover
+./lint.sh --tests-only
 ```
