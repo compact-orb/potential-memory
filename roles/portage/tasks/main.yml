@@ -29,43 +29,12 @@
   args:
     creates: /etc/portage/gnupg/trustdb.gpg
 
-- name: Import binpkg key into Portage keyring
-  ansible.builtin.command:
+- name: Import and trust binpkg key in Portage keyring
+  ansible.builtin.script:
     cmd: >-
-      gpg --batch --homedir /etc/portage/gnupg
-      --import /etc/portage/keys/binpkg.asc
-  environment:
-    LC_ALL: C
-  register: gpg_import
-  changed_when: >-
-    gpg_import.stderr is search('imported:\s*[1-9][0-9]*')
-
-- name: Set ultimate trust for binpkg key
-  ansible.builtin.shell:
-    cmd: |
-      set -euo pipefail
-      cleanup() {
-        gpgconf --homedir /etc/portage/gnupg --kill all 2> /dev/null || true
-      }
-      trap cleanup EXIT
-      show_output="$(gpg --batch --homedir /etc/portage/gnupg \
-        --with-colons --show-keys /etc/portage/keys/binpkg.asc)"
-      fpr="$(awk -F: '/^fpr:/ {print $10; exit}' <<< "${show_output}")"
-      if [[ -z "${fpr}" ]]; then
-        printf "ERROR: Failed to extract fingerprint from binpkg.asc\n" >&2
-        exit 1
-      fi
-      ownertrust="$(gpg --batch --homedir /etc/portage/gnupg \
-        --export-ownertrust)"
-      if ! grep --fixed-strings --line-regexp --quiet \
-        "${fpr}:6:" <<< "${ownertrust}"; then
-        printf "%s\n" "${fpr}:6:" | \
-          gpg --batch --homedir /etc/portage/gnupg --import-ownertrust
-        gpg --batch --homedir /etc/portage/gnupg --check-trustdb
-        chmod ugo+r /etc/portage/gnupg/trustdb.gpg
-        printf "CHANGED\n"
-      fi
-    executable: /bin/bash
+      trust-binpkg-key.sh
+      --homedir=/etc/portage/gnupg
+      --key-file=/etc/portage/keys/binpkg.asc
   environment:
     LC_ALL: C
   register: gpg_trust
@@ -131,9 +100,11 @@
     content: |
       # Default-deny all packages from unverified community overlays.
       # Explicit allowlist entries live in package.unmask/overlays.
-      */*::guru
-      */*::steam-overlay
-      */*::gentoo-zh
+      {% for repo in portage_ebuild_repositories %}
+      {% if repo.community_overlay | default(false) %}
+      */*::{{ repo.name }}
+      {% endif %}
+      {% endfor %}
     owner: root
     group: root
     mode: '0644'
@@ -146,21 +117,16 @@
       # dependencies required by config/packages/* and automatic-journey
       # profiles. Keep synchronized with
       # fluffy-couscous/portage/install/package.unmask/overlays.
+      {% for repo in portage_ebuild_repositories %}
+      {% if repo.community_overlay | default(false)
+          and (repo.unmask_packages | default([])) | length > 0 %}
 
-      # ::guru
-      dev-python/icoextract::guru
-      dev-vcs/fvs2::guru
-      games-util/bottles::guru
-      games-util/umu-launcher::guru
-      media-gfx/vkbasalt-cli::guru
-
-      # ::steam-overlay
-      games-util/steam-launcher::steam-overlay
-
-      # ::gentoo-zh
-      app-editors/antigravity::gentoo-zh
-      app-editors/antigravity-ide::gentoo-zh
-      dev-util/antigravity-cli::gentoo-zh
+      # ::{{ repo.name }}
+      {% for pkg in repo.unmask_packages %}
+      {{ pkg }}::{{ repo.name }}
+      {% endfor %}
+      {% endif %}
+      {% endfor %}
     owner: root
     group: root
     mode: '0644'

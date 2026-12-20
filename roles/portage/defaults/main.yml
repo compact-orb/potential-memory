@@ -11,11 +11,26 @@ portage_ebuild_repositories:
     sync_uri: https://github.com/compact-orb/guru.git
     sync_openpgp_key_path: /etc/portage/keys/compact-orb-overlay.asc
     sync_openpgp_key_refresh: false-nowarn
+    community_overlay: true
+    unmask_packages:
+      - dev-python/icoextract
+      - dev-vcs/fvs2
+      - games-util/bottles
+      - games-util/umu-launcher
+      - media-gfx/vkbasalt-cli
   - name: steam-overlay
     sync_uri: https://github.com/compact-orb/steam-overlay.git
     sync_openpgp_key_path: /etc/portage/keys/compact-orb-overlay.asc
     sync_openpgp_key_refresh: false-nowarn
+    community_overlay: true
+    unmask_packages:
+      - games-util/steam-launcher
   - name: gentoo-zh
     sync_uri: https://github.com/compact-orb/gentoo-zh.git
     sync_openpgp_key_path: /etc/portage/keys/compact-orb-overlay.asc
     sync_openpgp_key_refresh: false-nowarn
+    community_overlay: true
+    unmask_packages:
+      - app-editors/antigravity
+      - app-editors/antigravity-ide
+      - dev-util/antigravity-cli
