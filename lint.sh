@@ -19,23 +19,7 @@ find_yaml_python() {
     return 1
 }
 
-check_shell_scripts() {
-    local -a scripts=(
-        "lint.sh"
-        "roles/ansible_pull/files/ansible-pull-check.sh"
-        "roles/ansible_pull/files/verified-ansible-pull"
-        "roles/bootloader/files/update-bootloader.sh"
-        "roles/portage/files/trust-binpkg-key.sh"
-    )
-    local script
-    for script in "${scripts[@]}"; do
-        if [[ ! -f "${script}" ]]; then
-            echo "ERROR: Missing expected shell script: ${script}" >&2
-            exit 1
-        fi
-        bash -n "${script}"
-    done
-    shellcheck "${scripts[@]}"
+check_line_length() {
     awk '
         length($0) > 80 {
             printf "ERROR: %s:%d exceeds 80 columns (%d)\n",
@@ -43,8 +27,66 @@ check_shell_scripts() {
             failed = 1
         }
         END { exit failed }
-    ' "${scripts[@]}"
+    ' "$@"
+}
+
+check_shell_scripts() {
+    local -a scripts=()
+    local candidate first_line
+    while IFS= read -r -d '' candidate; do
+        candidate="${candidate#./}"
+        if [[ "${candidate}" == *.sh ]]; then
+            scripts+=("${candidate}")
+            continue
+        fi
+        first_line=""
+        IFS= read -r first_line < "${candidate}" 2>/dev/null || true
+        if [[ "${first_line}" =~ ^#!.*(/|[[:space:]])bash([[:space:]]|$) ]];
+        then
+            scripts+=("${candidate}")
+        fi
+    done < <(
+        find . -path './.git' -prune -o -type f -print0 |
+            LC_ALL=C sort --zero-terminated
+    )
+    if [[ ${#scripts[@]} -eq 0 ]]; then
+        echo "ERROR: No shell scripts found" >&2
+        exit 1
+    fi
+    local script
+    for script in "${scripts[@]}"; do
+        bash -n "${script}"
+    done
+    shellcheck "${scripts[@]}"
+    check_line_length "${scripts[@]}"
     echo "Checked ${#scripts[@]} shell scripts."
+}
+
+check_python_tests() {
+    local py_bin
+    py_bin="$(find_yaml_python)"
+    local -a py_files=()
+    local candidate
+    while IFS= read -r -d '' candidate; do
+        py_files+=("${candidate}")
+    done < <(
+        find tests -type f -name '*.py' -print0 |
+            LC_ALL=C sort --zero-terminated
+    )
+    if [[ ${#py_files[@]} -eq 0 ]]; then
+        echo "ERROR: No Python test files found under tests/" >&2
+        exit 1
+    fi
+    local tmp_cache rc=0
+    tmp_cache="$(mktemp --directory)"
+    PYTHONPYCACHEPREFIX="${tmp_cache}" \
+        "${py_bin}" -m py_compile "${py_files[@]}" || rc=$?
+    rm --force --recursive -- "${tmp_cache}"
+    if (( rc != 0 )); then
+        return "${rc}"
+    fi
+    check_line_length "${py_files[@]}"
+    echo "Checked ${#py_files[@]} Python test files."
 }
 
 check_workflow_yaml() {
@@ -68,7 +110,7 @@ EOF
 }
 
 check_ansible() {
-    yamllint .ansible-lint local.yml vars/ roles/
+    yamllint .yamllint .ansible-lint .github/workflows/ local.yml vars/ roles/
     ansible-lint
     ansible-playbook --syntax-check local.yml
 }
@@ -79,20 +121,35 @@ run_unit_tests() {
     PYTHONDONTWRITEBYTECODE=1 "${py_bin}" -m unittest discover
 }
 
-lint_only=false
-if [[ "${1:-}" == "--lint-only" ]]; then
-    lint_only=true
-    shift
-fi
+mode="all"
+case "${1:-}" in
+    "")
+        ;;
+    --lint-only)
+        mode="lint"
+        shift
+        ;;
+    --tests-only)
+        mode="tests"
+        shift
+        ;;
+    *)
+        echo "Usage: $0 [--lint-only|--tests-only]" >&2
+        exit 2
+        ;;
+esac
 if [[ $# -ne 0 ]]; then
-    echo "Usage: $0 [--lint-only]" >&2
+    echo "Usage: $0 [--lint-only|--tests-only]" >&2
     exit 2
 fi
 
-check_shell_scripts
-check_workflow_yaml
-check_ansible
-if [[ "${lint_only}" != true ]]; then
+if [[ "${mode}" != "tests" ]]; then
+    check_shell_scripts
+    check_python_tests
+    check_workflow_yaml
+    check_ansible
+fi
+if [[ "${mode}" != "lint" ]]; then
     run_unit_tests
 fi
 echo "All checks passed."
