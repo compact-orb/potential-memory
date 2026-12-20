@@ -1,5 +1,6 @@
 [Unit]
 After=network-online.target
+Description=Run verified Ansible pull updates
 Wants=network-online.target
 
 [Service]

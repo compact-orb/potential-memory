@@ -1,5 +1,6 @@
 [Unit]
 ConditionPathExists=/boot/EFI/BOOT
+Description=Update EFI bootloader binaries
 
 [Service]
 CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER
