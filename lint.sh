@@ -25,6 +25,7 @@ check_shell_scripts() {
         "roles/ansible_pull/files/ansible-pull-check.sh"
         "roles/ansible_pull/files/verified-ansible-pull"
         "roles/bootloader/files/update-bootloader.sh"
+        "roles/portage/files/trust-binpkg-key.sh"
     )
     local script
     for script in "${scripts[@]}"; do
