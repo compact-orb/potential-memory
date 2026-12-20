@@ -14,6 +14,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = (
     REPO_ROOT / "roles" / "ansible_pull" / "files" / "ansible-pull-check.sh"
 )
+SERVICE_PATH = (
+    REPO_ROOT / "roles" / "ansible_pull" / "files" / "ansible-pull.service"
+)
 
 
 def _git_env() -> dict[str, str]:
@@ -77,11 +80,19 @@ class TestAnsiblePullCheck(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _run_check(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def _run_check(
+        self,
+        *args: str,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(
             [str(SCRIPT_PATH), *args],
             capture_output=True,
             check=False,
+            env=env,
             text=True,
         )
 
@@ -149,6 +160,53 @@ class TestAnsiblePullCheck(unittest.TestCase):
             f"--url=file://{self.remote_dir}",
         )
         self.assertEqual(res.returncode, 0)
+
+    def test_ls_remote_timeout_fails_open_with_exit_zero(self) -> None:
+        local_dir = self._clone_local()
+        stamp = local_dir / ".git" / "verified-ansible-pull-applied"
+        stamp.write_text(f"{self.initial_commit}\n", encoding="utf-8")
+
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        timeout_log = self.tmp / "timeout.log"
+        fake_timeout = bin_dir / "timeout"
+        fake_timeout.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "GIT_TERMINAL_PROMPT=%s\\n%s\\n" '
+            f'"${{GIT_TERMINAL_PROMPT:-}}" "$*" > "{timeout_log}"\n'
+            "exit 124\n",
+            encoding="utf-8",
+        )
+        fake_timeout.chmod(0o755)
+
+        res = self._run_check(
+            f"--directory={local_dir}",
+            f"--url=file://{self.remote_dir}",
+            extra_env={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        )
+        self.assertEqual(res.returncode, 0)
+        logged = timeout_log.read_text(encoding="utf-8")
+        self.assertIn("GIT_TERMINAL_PROMPT=0", logged)
+        self.assertIn("-c http.lowSpeedLimit=1000", logged)
+        self.assertIn("-c http.lowSpeedTime=30", logged)
+        self.assertIn("ls-remote", logged)
+
+    def test_service_unit_sets_timeout_start_sec(self) -> None:
+        lines = SERVICE_PATH.read_text(encoding="utf-8").splitlines()
+        in_service = False
+        service_keys: list[str] = []
+        service_lines: list[str] = []
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                in_service = stripped == "[Service]"
+                continue
+            if in_service and "=" in line and not line.startswith(" "):
+                service_lines.append(line)
+                service_keys.append(line.split("=", 1)[0])
+
+        self.assertIn("TimeoutStartSec=30min", service_lines)
+        self.assertEqual(service_keys, sorted(service_keys))
 
 
 if __name__ == "__main__":

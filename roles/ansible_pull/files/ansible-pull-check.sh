@@ -63,7 +63,9 @@ local_head="$(
 )" || exit 0
 
 remote_output="$(
-    GIT_TERMINAL_PROMPT=0 git ls-remote -- "${repo_url}" HEAD 2>/dev/null
+    GIT_TERMINAL_PROMPT=0 timeout --kill-after=10s 60s \
+        git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
+        ls-remote -- "${repo_url}" HEAD 2>/dev/null
 )" || exit 0
 
 remote_head="$(
