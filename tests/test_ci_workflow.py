@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -26,6 +28,7 @@ def _load_ci_workflow() -> dict[object, object]:
 def _run_lint_func(
     func_name: str,
     cwd: Path,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -36,6 +39,7 @@ def _run_lint_func(
             str(LINT_SCRIPT_PATH),
         ],
         cwd=cwd,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -147,6 +151,44 @@ class TestCiWorkflow(unittest.TestCase):
                         ),
                     )
         self.assertGreater(apt_steps, 0)
+
+    def test_apt_steps_declare_python_test_packages(self) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        self.assertIsInstance(jobs, dict)
+        assert isinstance(jobs, dict)
+
+        required_packages = (
+            "python3-jinja2",
+            "python3-yaml",
+        )
+        apt_install_steps = 0
+        for job_id, job in jobs.items():
+            if not isinstance(job, dict):
+                continue
+            steps = job.get("steps", [])
+            if not isinstance(steps, list):
+                continue
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                run_cmd = step.get("run")
+                if (
+                    not isinstance(run_cmd, str)
+                    or "apt-get install" not in run_cmd
+                ):
+                    continue
+                apt_install_steps += 1
+                for pkg in required_packages:
+                    self.assertIn(
+                        pkg,
+                        run_cmd,
+                        msg=(
+                            f"Job {job_id} apt-get step must declare "
+                            f"{pkg}"
+                        ),
+                    )
+        self.assertGreater(apt_install_steps, 0)
 
     def test_unit_test_step_uses_lint_sh_tests_only(self) -> None:
         workflow = _load_ci_workflow()
@@ -317,6 +359,48 @@ class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
             result = _run_lint_func("check_systemd_units", tmp)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("update-bootlaoder.sh", result.stderr)
+
+    def test_find_test_python_skips_yaml_only_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            fake_bin = tmp / "bin"
+            fake_bin.mkdir()
+            fake_py = fake_bin / "python3"
+            fake_py.write_text(
+                "#!/usr/bin/env bash\n"
+                'if [[ "${1:-}" == "-c" && "${2:-}" == "import yaml" ]]; '
+                "then\n"
+                "    exit 0\n"
+                "fi\n"
+                "exit 1\n",
+                encoding="utf-8",
+            )
+            fake_py.chmod(fake_py.stat().st_mode | stat.S_IXUSR)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+
+            yaml_res = _run_lint_func("find_yaml_python", tmp, env=env)
+            self.assertEqual(yaml_res.returncode, 0, msg=yaml_res.stderr)
+            self.assertEqual(yaml_res.stdout.strip(), "python3")
+
+            sys_has_both = (
+                subprocess.run(
+                    ["/usr/bin/python3", "-c", "import jinja2, yaml"],
+                    env=env,
+                    capture_output=True,
+                    check=False,
+                ).returncode
+                == 0
+            )
+            test_res = _run_lint_func("find_test_python", tmp, env=env)
+            if sys_has_both:
+                self.assertEqual(test_res.returncode, 0, msg=test_res.stderr)
+                self.assertEqual(test_res.stdout.strip(), "/usr/bin/python3")
+            else:
+                self.assertNotEqual(test_res.returncode, 0)
+                self.assertIn("python3-yaml", test_res.stderr)
+                self.assertIn("python3-jinja2", test_res.stderr)
 
 
 if __name__ == "__main__":
