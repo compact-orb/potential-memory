@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,6 +13,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+LINT_SCRIPT_PATH = REPO_ROOT / "lint.sh"
 
 
 def _load_ci_workflow() -> dict[object, object]:
@@ -17,6 +21,34 @@ def _load_ci_workflow() -> dict[object, object]:
         data = yaml.safe_load(handle)
     assert isinstance(data, dict)
     return data
+
+
+def _run_lint_func(
+    func_name: str,
+    cwd: Path,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'set -euo pipefail; source "$1"; {func_name}',
+            "_",
+            str(LINT_SCRIPT_PATH),
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _copy_systemd_units(dest_root: Path) -> None:
+    for ext in ("*.service", "*.timer", "*.path", "*.socket"):
+        for src in (REPO_ROOT / "roles").rglob(ext):
+            rel = src.relative_to(REPO_ROOT)
+            dst = dest_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
 
 
 class TestCiWorkflow(unittest.TestCase):
@@ -115,6 +147,132 @@ class TestCiWorkflow(unittest.TestCase):
                         ),
                     )
         self.assertGreater(apt_steps, 0)
+
+
+class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
+    """Regression tests for lint.sh workflow YAML and systemd checks."""
+
+    def test_check_workflow_yaml_accepts_repo_workflows(self) -> None:
+        result = _run_lint_func("check_workflow_yaml", REPO_ROOT)
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=f"stdout={result.stdout}\nstderr={result.stderr}",
+        )
+
+    def test_check_workflow_yaml_rejects_duplicate_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            workflows = tmp / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "dup.yml").write_text(
+                "---\nname: CI\nname: Duplicate\n",
+                encoding="utf-8",
+            )
+            result = _run_lint_func("check_workflow_yaml", tmp)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate key", result.stderr)
+
+    def test_check_workflow_yaml_validates_yaml_extension(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            workflows = tmp / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            workflow_file = workflows / "extra.yaml"
+            workflow_file.write_text(
+                "---\nname: Extra\non:\n  push:\njobs: {}\n",
+                encoding="utf-8",
+            )
+            ok_res = _run_lint_func("check_workflow_yaml", tmp)
+            self.assertEqual(
+                ok_res.returncode,
+                0,
+                msg=f"stdout={ok_res.stdout}\nstderr={ok_res.stderr}",
+            )
+
+            workflow_file.write_text(
+                "---\nname: Extra\njobs:\n  a: {}\n  a: {}\n",
+                encoding="utf-8",
+            )
+            bad_res = _run_lint_func("check_workflow_yaml", tmp)
+        self.assertNotEqual(bad_res.returncode, 0)
+        self.assertIn("duplicate key", bad_res.stderr)
+
+    def test_check_systemd_units_accepts_repo_units(self) -> None:
+        result = _run_lint_func("check_systemd_units", REPO_ROOT)
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=f"stdout={result.stdout}\nstderr={result.stderr}",
+        )
+        self.assertIn("Verified 4 systemd unit files.", result.stdout)
+
+    def test_check_systemd_units_rejects_exec_strat_typo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _copy_systemd_units(tmp)
+            unit = (
+                tmp
+                / "roles"
+                / "bootloader"
+                / "files"
+                / "update-bootloader.service"
+            )
+            content = unit.read_text(encoding="utf-8")
+            self.assertIn("ExecStart=", content)
+            unit.write_text(
+                content.replace("ExecStart=", "ExecStrat=", 1),
+                encoding="utf-8",
+            )
+            result = _run_lint_func("check_systemd_units", tmp)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ExecStrat", result.stderr)
+
+    def test_check_systemd_units_rejects_on_boot_second_typo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _copy_systemd_units(tmp)
+            unit = (
+                tmp
+                / "roles"
+                / "ansible_pull"
+                / "files"
+                / "ansible-pull.timer"
+            )
+            content = unit.read_text(encoding="utf-8")
+            self.assertIn("OnBootSec=", content)
+            unit.write_text(
+                content.replace("OnBootSec=", "OnBootSecond=", 1),
+                encoding="utf-8",
+            )
+            result = _run_lint_func("check_systemd_units", tmp)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("OnBootSecond", result.stderr)
+
+    def test_check_systemd_units_rejects_typoed_exec_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _copy_systemd_units(tmp)
+            unit = (
+                tmp
+                / "roles"
+                / "bootloader"
+                / "files"
+                / "update-bootloader.service"
+            )
+            content = unit.read_text(encoding="utf-8")
+            self.assertIn("update-bootloader.sh", content)
+            unit.write_text(
+                content.replace(
+                    "update-bootloader.sh",
+                    "update-bootlaoder.sh",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            result = _run_lint_func("check_systemd_units", tmp)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("update-bootlaoder.sh", result.stderr)
 
 
 if __name__ == "__main__":
