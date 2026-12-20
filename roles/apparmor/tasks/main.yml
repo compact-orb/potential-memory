@@ -112,6 +112,8 @@
     enabled: true
     state: "{{ 'started' if systemd_is_booted else omit }}"
 
+# apparmor.d has no native Gentoo target; 'arch' is the closest rolling
+# systemd layout, with Gentoo paths/PAM layered via local/ and tunables/.
 - name: Install apparmor.d profiles
   ansible.builtin.command:
     cmd: aa-install --install --no-reload

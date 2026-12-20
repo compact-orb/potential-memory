@@ -1,1 +1,3 @@
+# Default to complain mode so apparmor.d logs denials without breaking
+# Gentoo-specific paths while profiles are tuned; enforce selectively via flags.
 default complain

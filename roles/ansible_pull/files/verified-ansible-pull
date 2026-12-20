@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Fetch, OpenPGP-verify, and apply an Ansible playbook repository locally.
 set -euo pipefail
 IFS=$'\n\t'
 
@@ -12,6 +13,35 @@ repo_url="https://github.com/compact-orb/potential-memory.git"
 
 active_gnupghome=""
 verified_sig_ts=""
+
+usage() {
+    cat << 'EOF'
+Usage: verified-ansible-pull [options]
+
+Fetch, OpenPGP-verify, and run a local Ansible playbook repository.
+
+Options:
+  --ansible-playbook=PATH  ansible-playbook binary
+                           (default: /usr/bin/ansible-playbook)
+  --directory=DIR          Local repository checkout directory
+                           (default: /var/lib/ansible/potential-memory)
+  --github-key-file=PATH   GitHub web-flow OpenPGP key for github.com HTTPS
+                           (default: /etc/ansible/github.asc)
+  --help, -h               Show this help message and exit
+  --key-file=PATH          Pinned repository OpenPGP key file
+                           (default: /etc/ansible/repo.asc)
+  --playbook=PATH          Relative playbook path inside repository
+                           (default: local.yml)
+  --ref=REF                Git ref to fetch and verify (default: HEAD)
+  --url=URL                Git repository URL (default:
+                           https://github.com/compact-orb/potential-memory.git)
+
+Exit codes:
+  0  Playbook applied successfully or already at verified commit
+  1  Fetch, signature verification, rollback, or playbook execution failed
+  2  Invalid command-line arguments
+EOF
+}
 
 log_info() {
     printf '%s\n' "${1}"
@@ -42,6 +72,10 @@ parse_args() {
                 ;;
             --github-key-file=*)
                 github_key_file="${1#*=}"
+                ;;
+            -h|--help)
+                usage
+                exit 0
                 ;;
             --key-file=*)
                 key_file="${1#*=}"
@@ -98,6 +132,8 @@ validate_inputs() {
     fi
 }
 
+# Extract only primary 'pub' fingerprints (skipping 'sub' subkeys) so VALIDSIG
+# verification always pins to the primary key identity.
 extract_primary_fingerprints() {
     local gnupg_dir="${1}"
     local pinned_key_file="${2}"
@@ -111,6 +147,8 @@ extract_primary_fingerprints() {
         '
 }
 
+# Match VALIDSIG primary fingerprint (field 12 for subkey sigs, field 3 for
+# direct primary sigs) against pinned keys and require a numeric sig timestamp.
 check_validsig_fingerprint() {
     local status_output="${1}"
     local expected_fprs="${2}"
@@ -153,6 +191,8 @@ check_validsig_fingerprint() {
     ' <<< "${status_output}"
 }
 
+# Restrict GitHub web-flow key trust strictly to https://github.com/<o>/<r>
+# URLs without userinfo, query parameters, or extra path segments.
 is_github_https_url() {
     local url="${1:-}"
     local LC_ALL=C
@@ -178,6 +218,8 @@ log_git_verify_failure_details() {
     done <<< "${raw_status}"
 }
 
+# Verify commit signature inside an isolated 0700 GNUPGHOME so host/user
+# keyrings never leak trust into verification.
 verify_fetched_commit() {
     local commit_hash="${1}"
     verified_sig_ts=""
@@ -297,6 +339,8 @@ main() {
     current_head="$(git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
         rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null)" || true
 
+    # Track last applied commit and monotonic OpenPGP signature timestamp to
+    # prevent replay or rollback attacks even with legitimately signed commits.
     local stamp_file="${repo_dir}/.git/verified-ansible-pull-applied"
     local last_applied=""
     if [[ -f "${stamp_file}" ]]; then
@@ -316,7 +360,10 @@ main() {
     if [[ -n "${last_applied_ts}" ]] && \
         (( 10#${verified_sig_ts} < 10#${last_applied_ts} )); then
         local ts_err="Refusing signature timestamp rollback for "
-        ts_err+="${fetched_commit} (${verified_sig_ts} < ${last_applied_ts})"
+        ts_err+="${fetched_commit} (${verified_sig_ts} < ${last_applied_ts}; "
+        ts_err+="stamp: ${ts_stamp_file}, repo: ${repo_dir}). Verify the "
+        ts_err+="remote commit; if intentional, remove ${ts_stamp_file} "
+        ts_err+="and retry."
         log_error "${ts_err}"
         exit 1
     fi
@@ -335,8 +382,10 @@ main() {
         if ! git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
             merge-base --is-ancestor "${current_head}" \
             "${fetched_commit}"; then
-            local ff_err="Refusing non-fast-forward update from "
-            ff_err+="${current_head} to ${fetched_commit}"
+            local ff_err="Refusing non-fast-forward update in ${repo_dir} "
+            ff_err+="from ${current_head} to ${fetched_commit}. Verify "
+            ff_err+="upstream history; if intentional, remove ${repo_dir} "
+            ff_err+="(including ${ts_stamp_file}) to re-clone cleanly."
             log_error "${ff_err}"
             exit 1
         fi

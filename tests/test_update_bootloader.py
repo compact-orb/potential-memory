@@ -138,6 +138,29 @@ class TestUpdateBootloader(unittest.TestCase):
         res = self._run_script("x86_64")
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("No shim or systemd-boot EFI binary found", res.stderr)
+        self.assertIn(str(self.shim_dir), res.stderr)
+        self.assertIn(str(self.sd_dir), res.stderr)
+
+    def test_help_prints_usage_and_exits_zero(self) -> None:
+        res = subprocess.run(
+            [str(SCRIPT_PATH), "--help"],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Usage: update-bootloader.sh", res.stdout)
+        self.assertIn("ESP_BOOT_DIR", res.stdout)
+
+    def test_unknown_argument_exits_two(self) -> None:
+        res = subprocess.run(
+            [str(SCRIPT_PATH), "--bogus"],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("Unknown argument", res.stderr)
 
 
 if __name__ == "__main__":

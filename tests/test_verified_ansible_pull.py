@@ -381,6 +381,109 @@ class TestVerifiedAnsiblePull(unittest.TestCase):
             len(log_file.read_text(encoding="utf-8").splitlines()), 1
         )
 
+    def test_help_prints_usage_and_exits_zero(self) -> None:
+        res = subprocess.run(
+            [str(SCRIPT_PATH), "--help"],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Usage: verified-ansible-pull", res.stdout)
+        self.assertIn("--key-file=PATH", res.stdout)
+        self.assertIn("Exit codes:", res.stdout)
+
+    def test_rollback_error_includes_stamp_repo_and_recovery(self) -> None:
+        remote_dir = self.tmp / "rollback-remote"
+        _create_git_repo(
+            remote_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        work_dir = self.tmp / "rollback-work"
+        log_file = self.tmp / "ansible.log"
+        mock_ansible = self._write_mock_ansible(log_file)
+
+        cmd = [
+            str(SCRIPT_PATH),
+            f"--ansible-playbook={mock_ansible}",
+            f"--directory={work_dir}",
+            f"--key-file={self.trusted_pub}",
+            f"--url=file://{remote_dir}",
+        ]
+        first = subprocess.run(cmd, capture_output=True, check=False, text=True)
+        self.assertEqual(first.returncode, 0, msg=first.stderr)
+
+        ts_stamp = work_dir / ".git" / "verified-ansible-pull-applied-ts"
+        ts_stamp.write_text("9999999999\n", encoding="utf-8")
+
+        second = subprocess.run(
+            cmd, capture_output=True, check=False, text=True
+        )
+        self.assertEqual(second.returncode, 1)
+        self.assertIn(str(ts_stamp), second.stderr)
+        self.assertIn(str(work_dir), second.stderr)
+        self.assertIn("remove", second.stderr)
+
+    def test_non_fast_forward_error_includes_repo_and_recovery(self) -> None:
+        remote_dir = self.tmp / "nff-remote"
+        _create_git_repo(
+            remote_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        work_dir = self.tmp / "nff-work"
+        log_file = self.tmp / "ansible.log"
+        mock_ansible = self._write_mock_ansible(log_file)
+
+        cmd = [
+            str(SCRIPT_PATH),
+            f"--ansible-playbook={mock_ansible}",
+            f"--directory={work_dir}",
+            f"--key-file={self.trusted_pub}",
+            f"--url=file://{remote_dir}",
+        ]
+        first = subprocess.run(cmd, capture_output=True, check=False, text=True)
+        self.assertEqual(first.returncode, 0, msg=first.stderr)
+
+        shutil.rmtree(remote_dir)
+        _create_git_repo(
+            remote_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        (remote_dir / "diverged.txt").write_text("diverged\n", encoding="utf-8")
+        git_env = {
+            **os.environ,
+            "GIT_AUTHOR_EMAIL": "author@example.test",
+            "GIT_AUTHOR_NAME": "Test Author",
+            "GIT_COMMITTER_EMAIL": "author@example.test",
+            "GIT_COMMITTER_NAME": "Test Author",
+            "GNUPGHOME": str(self.trusted_home),
+        }
+        subprocess.run(
+            ["git", "-C", str(remote_dir), "add", "diverged.txt"],
+            check=True,
+            env=git_env,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(remote_dir),
+                "commit",
+                "--amend",
+                f"--gpg-sign={self.trusted_fpr}",
+                "--message",
+                "diverged history",
+                "--quiet",
+            ],
+            check=True,
+            env=git_env,
+        )
+
+        second = subprocess.run(
+            cmd, capture_output=True, check=False, text=True
+        )
+        self.assertEqual(second.returncode, 1)
+        self.assertIn("non-fast-forward", second.stderr)
+        self.assertIn(str(work_dir), second.stderr)
+        self.assertIn("re-clone", second.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
