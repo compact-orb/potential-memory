@@ -100,6 +100,12 @@ class TestAnsiblePullCheck(unittest.TestCase):
         )
         return local_dir
 
+    def test_help_prints_usage_and_exits_zero(self) -> None:
+        res = self._run_check("--help")
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Usage: ansible-pull-check.sh", res.stdout)
+        self.assertIn("ExecCondition=", res.stdout)
+
     def test_unknown_argument_exits_two(self) -> None:
         res = self._run_check("--bogus=1")
         self.assertEqual(res.returncode, 2)

@@ -1,14 +1,44 @@
 #!/usr/bin/env bash
+# Systemd ExecCondition= pre-check for ansible-pull.service.
+#
+# Inverted ExecCondition= exit-code contract:
+#   0  Proceed (run ExecStart=): repo missing, update available, or check error
+#   1  Skip (do not run ExecStart=): local HEAD, applied stamp, and remote match
+#   2  Reject invalid command-line arguments
 set -euo pipefail
 IFS=$'\n\t'
 
 repo_dir="/var/lib/ansible/potential-memory"
 repo_url="https://github.com/compact-orb/potential-memory.git"
 
+usage() {
+    cat << 'EOF'
+Usage: ansible-pull-check.sh [options]
+
+Systemd ExecCondition= pre-check for ansible-pull.service.
+
+Options:
+  --directory=DIR  Local repository checkout directory
+                   (default: /var/lib/ansible/potential-memory)
+  --help, -h       Show this help message and exit
+  --url=URL        Remote Git repository URL (default:
+                   https://github.com/compact-orb/potential-memory.git)
+
+Exit codes (systemd ExecCondition= contract):
+  0  Proceed with ansible-pull (changes detected or state/remote unavailable)
+  1  Skip ansible-pull (local HEAD, applied stamp, and remote HEAD match)
+  2  Invalid command-line arguments
+EOF
+}
+
 while (( $# > 0 )); do
     case "${1}" in
         --directory=*)
             repo_dir="${1#*=}"
+            ;;
+        -h|--help)
+            usage
+            exit 0
             ;;
         --url=*)
             repo_url="${1#*=}"
@@ -21,6 +51,8 @@ while (( $# > 0 )); do
     shift
 done
 
+# Fail open (exit 0) when local state is missing or git/network queries fail so
+# verified-ansible-pull runs and logs any real errors.
 if [[ ! -d "${repo_dir}" ]]; then
     exit 0
 fi
@@ -45,6 +77,7 @@ fi
 
 applied_commit="$(<"${stamp_file}")" || exit 0
 
+# Local checkout, applied stamp, and remote HEAD all match -> skip service run.
 if [[ -n "${local_head}" && -n "${applied_commit}" && \
     -n "${remote_head}" && "${local_head}" == "${remote_head}" && \
     "${applied_commit}" == "${remote_head}" ]]; then
