@@ -484,6 +484,115 @@ class TestVerifiedAnsiblePull(unittest.TestCase):
         self.assertIn(str(work_dir), second.stderr)
         self.assertIn("re-clone", second.stderr)
 
+    def test_fetch_timeout_exits_one(self) -> None:
+        work_dir = self.tmp / "timeout-work"
+        log_file = self.tmp / "ansible.log"
+        mock_ansible = self._write_mock_ansible(log_file)
+
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        timeout_log = self.tmp / "timeout.log"
+        fake_timeout = bin_dir / "timeout"
+        fake_timeout.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "GIT_TERMINAL_PROMPT=%s\\n%s\\n" '
+            f'"${{GIT_TERMINAL_PROMPT:-}}" "$*" > "{timeout_log}"\n'
+            "exit 124\n",
+            encoding="utf-8",
+        )
+        fake_timeout.chmod(0o755)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        res = subprocess.run(
+            [
+                str(SCRIPT_PATH),
+                f"--ansible-playbook={mock_ansible}",
+                f"--directory={work_dir}",
+                f"--key-file={self.trusted_pub}",
+                "--url=https://example.test/repo.git",
+            ],
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("Failed to fetch", res.stderr)
+        self.assertFalse(log_file.exists())
+
+        logged = timeout_log.read_text(encoding="utf-8")
+        self.assertIn("GIT_TERMINAL_PROMPT=0", logged)
+        self.assertIn("-c http.lowSpeedLimit=1000", logged)
+        self.assertIn("-c http.lowSpeedTime=30", logged)
+        self.assertIn("fetch", logged)
+
+    def test_write_stamp_atomic_replaces_file_and_cleans_up_on_failure(
+        self,
+    ) -> None:
+        stamp_dir = self.tmp / "stamps"
+        stamp_dir.mkdir()
+        stamp_file = stamp_dir / "verified-ansible-pull-applied-ts"
+
+        snippet = (
+            f'source "{SCRIPT_PATH}"\n'
+            f'write_stamp_atomic "{stamp_file}" "1700000000"\n'
+            f'write_stamp_atomic "{stamp_file}" "1700000001"\n'
+        )
+        res = self._run_bash(snippet)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertEqual(
+            stamp_file.read_text(encoding="utf-8"),
+            "1700000001\n",
+        )
+        self.assertEqual(
+            [p.name for p in stamp_dir.iterdir()],
+            [stamp_file.name],
+        )
+
+        bin_dir = self.tmp / "fail-mv-bin"
+        bin_dir.mkdir()
+        fake_mv = bin_dir / "mv"
+        fake_mv.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        fake_mv.chmod(0o755)
+
+        fail_snippet = (
+            f'source "{SCRIPT_PATH}"\n'
+            f'write_stamp_atomic "{stamp_file}" "1700000002"\n'
+        )
+        fail_res = self._run_bash(
+            fail_snippet,
+            extra_env={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        )
+        self.assertNotEqual(fail_res.returncode, 0)
+        self.assertEqual(
+            stamp_file.read_text(encoding="utf-8"),
+            "1700000001\n",
+        )
+        self.assertEqual(
+            [p.name for p in stamp_dir.iterdir()],
+            [stamp_file.name],
+        )
+
+    def test_exit_trap_cleans_up_gnupghome_and_tmp_stamp_preserving_exit_code(
+        self,
+    ) -> None:
+        gnupg_dir = self.tmp / "trap-gnupg"
+        gnupg_dir.mkdir(mode=0o700)
+        tmp_stamp = self.tmp / ".stamp.XXXXXX"
+        tmp_stamp.write_text("partial\n", encoding="utf-8")
+
+        snippet = (
+            f'source "{SCRIPT_PATH}"\n'
+            f'active_gnupghome="{gnupg_dir}"\n'
+            f'active_tmp_stamp="{tmp_stamp}"\n'
+            "exit 42\n"
+        )
+        res = self._run_bash(snippet)
+        self.assertEqual(res.returncode, 42)
+        self.assertFalse(gnupg_dir.exists())
+        self.assertFalse(tmp_stamp.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

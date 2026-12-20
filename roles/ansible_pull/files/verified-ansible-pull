@@ -12,6 +12,7 @@ git_ref="HEAD"
 repo_url="https://github.com/compact-orb/potential-memory.git"
 
 active_gnupghome=""
+active_tmp_stamp=""
 verified_sig_ts=""
 
 usage() {
@@ -54,12 +55,38 @@ log_error() {
 cleanup_gnupghome() {
     if [[ -n "${active_gnupghome}" ]]; then
         gpgconf --homedir "${active_gnupghome}" --kill all 2>/dev/null || true
-        rm --force --recursive -- "${active_gnupghome}"
+        rm --force --recursive -- "${active_gnupghome}" || true
         active_gnupghome=""
     fi
 }
 
-trap cleanup_gnupghome EXIT
+cleanup_tmp_stamp() {
+    if [[ -n "${active_tmp_stamp}" ]]; then
+        rm --force -- "${active_tmp_stamp}" || true
+        active_tmp_stamp=""
+    fi
+}
+
+cleanup_on_exit() {
+    cleanup_gnupghome
+    cleanup_tmp_stamp
+}
+
+trap cleanup_on_exit EXIT
+
+write_stamp_atomic() {
+    local target_file="${1}"
+    local value="${2}"
+    local target_dir=""
+    target_dir="$(dirname -- "${target_file}")"
+    local target_name="${target_file##*/}"
+
+    active_tmp_stamp="$(mktemp --tmpdir="${target_dir}" \
+        ".${target_name}.XXXXXX")"
+    printf '%s\n' "${value}" > "${active_tmp_stamp}"
+    mv --force -- "${active_tmp_stamp}" "${target_file}"
+    active_tmp_stamp=""
+}
 
 parse_args() {
     while (( $# > 0 )); do
@@ -319,7 +346,11 @@ main() {
         fetch_args+=(--unshallow)
     fi
 
-    if ! git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
+    if ! GIT_TERMINAL_PROMPT=0 timeout --kill-after=10s 300s \
+        git -C "${repo_dir}" \
+        -c http.lowSpeedLimit=1000 \
+        -c http.lowSpeedTime=30 \
+        -c safe.directory="${repo_dir}" \
         fetch "${fetch_args[@]}" -- "${repo_url}" "${git_ref}"; then
         log_error "Failed to fetch ${git_ref} from ${repo_url}"
         exit 1
@@ -371,7 +402,7 @@ main() {
     if [[ -n "${current_head}" && "${current_head}" == "${fetched_commit}" && \
         "${last_applied}" == "${fetched_commit}" ]]; then
         if [[ ! -f "${ts_stamp_file}" ]]; then
-            printf '%s\n' "${verified_sig_ts}" > "${ts_stamp_file}"
+            write_stamp_atomic "${ts_stamp_file}" "${verified_sig_ts}"
         fi
         log_info "Already at verified commit ${fetched_commit}; skipping run"
         exit 0
@@ -408,8 +439,8 @@ main() {
             -- "${playbook}"
     )
 
-    printf '%s\n' "${fetched_commit}" > "${stamp_file}"
-    printf '%s\n' "${verified_sig_ts}" > "${ts_stamp_file}"
+    write_stamp_atomic "${stamp_file}" "${fetched_commit}"
+    write_stamp_atomic "${ts_stamp_file}" "${verified_sig_ts}"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
