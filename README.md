@@ -100,6 +100,11 @@ sudo ansible-pull \
     written to `/etc/portage/repos.conf/` (`gentoo`, `automatic-journey`,
     `guru`, `steam-overlay`, and `gentoo-zh`), each with
     `sync-git-verify-commit-signature = yes` and an explicit OpenPGP key path.
+    Community overlay entries (`guru`, `steam-overlay`, and `gentoo-zh`) also
+    set `community_overlay: true` and `unmask_packages`, which
+    `roles/portage/tasks/main.yml` uses to generate
+    `/etc/portage/package.mask/overlays` and
+    `/etc/portage/package.unmask/overlays`.
 - **`roles/security/defaults/main.yml`**:
   - `sudo_ssh_authorized_keys`: List of SSH public keys written to
     `/etc/security/authorized_keys` for `pam_ssh_agent_auth`. **Contains a
