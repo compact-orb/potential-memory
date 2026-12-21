@@ -7,7 +7,8 @@ Wants=network-online.target
 ExecCondition=/usr/local/bin/ansible-pull-check.sh \
     --directory=/var/lib/ansible/potential-memory \
     --url=https://github.com/compact-orb/potential-memory.git
-ExecStart=/usr/local/sbin/verified-ansible-pull \
+ExecStart=/usr/bin/flock /run/ansible-local.lock \
+    /usr/local/sbin/verified-ansible-pull \
     --directory=/var/lib/ansible/potential-memory \
     --github-key-file=/etc/ansible/github.asc \
     --key-file=/etc/ansible/repo.asc \
