@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run offline lint and syntax checks for potential-memory.
+# Run offline lint, syntax checks, and unit tests for potential-memory.
 
 set -euo pipefail
 
@@ -223,30 +223,60 @@ run_unit_tests() {
     PYTHONDONTWRITEBYTECODE=1 "${py_bin}" -m unittest discover
 }
 
+usage() {
+    cat << 'EOF'
+Usage: lint.sh [options]
+
+Run offline lint, syntax checks, and unit tests for potential-memory.
+
+Options:
+  --help, -h    Show this help message and exit
+  --lint-only   Run only lint and syntax checks (skip unit tests)
+  --tests-only  Run only Python unit tests (skip lint and syntax checks)
+
+Exit codes:
+  0  All selected checks passed
+  1  One or more checks failed or required tools are missing
+  2  Invalid command-line arguments
+EOF
+}
+
 main() {
     local repo_root
     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     cd "${repo_root}"
 
     local mode="all"
-    case "${1:-}" in
-        "")
-            ;;
-        --lint-only)
-            mode="lint"
-            shift
-            ;;
-        --tests-only)
-            mode="tests"
-            shift
-            ;;
-        *)
-            echo "Usage: $0 [--lint-only|--tests-only]" >&2
-            exit 2
-            ;;
-    esac
-    if [[ $# -ne 0 ]]; then
-        echo "Usage: $0 [--lint-only|--tests-only]" >&2
+    if (( $# > 0 )); then
+        case "${1}" in
+            -h|--help)
+                shift
+                if (( $# > 0 )); then
+                    printf 'ERROR: Unexpected argument: %s\n' "${1}" >&2
+                    usage >&2
+                    exit 2
+                fi
+                usage
+                exit 0
+                ;;
+            --lint-only)
+                mode="lint"
+                shift
+                ;;
+            --tests-only)
+                mode="tests"
+                shift
+                ;;
+            *)
+                printf 'ERROR: Unknown argument: %s\n' "${1}" >&2
+                usage >&2
+                exit 2
+                ;;
+        esac
+    fi
+    if (( $# > 0 )); then
+        printf 'ERROR: Unexpected argument: %s\n' "${1}" >&2
+        usage >&2
         exit 2
     fi
 
