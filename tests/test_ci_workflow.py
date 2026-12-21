@@ -214,6 +214,56 @@ class TestCiWorkflow(unittest.TestCase):
         for cmd in run_commands:
             self.assertNotIn("python3 -m unittest", cmd)
 
+    def test_lint_and_unit_test_steps_share_usr_bin_path(self) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        self.assertIsInstance(jobs, dict)
+        assert isinstance(jobs, dict)
+
+        ci_job = jobs.get("ci")
+        self.assertIsInstance(ci_job, dict)
+        assert isinstance(ci_job, dict)
+        steps = ci_job.get("steps")
+        self.assertIsInstance(steps, list)
+        assert isinstance(steps, list)
+
+        workflow_env = workflow.get("env")
+        job_env = ci_job.get("env")
+        target_cmds = ("./lint.sh --lint-only", "./lint.sh --tests-only")
+        effective_paths: dict[str, str] = {}
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            run_cmd = step.get("run")
+            if not isinstance(run_cmd, str):
+                continue
+            cmd = run_cmd.strip()
+            if cmd not in target_cmds:
+                continue
+            step_env = step.get("env")
+            resolved_path: object = None
+            for env_map in (step_env, job_env, workflow_env):
+                if isinstance(env_map, dict) and "PATH" in env_map:
+                    resolved_path = env_map["PATH"]
+                    break
+            self.assertIsInstance(
+                resolved_path,
+                str,
+                msg=f"Step {cmd!r} must resolve a string PATH",
+            )
+            assert isinstance(resolved_path, str)
+            effective_paths[cmd] = resolved_path
+
+        self.assertEqual(set(effective_paths), set(target_cmds))
+        lint_path = effective_paths["./lint.sh --lint-only"]
+        test_path = effective_paths["./lint.sh --tests-only"]
+        self.assertEqual(lint_path, test_path)
+
+        entries = lint_path.split(":")
+        self.assertEqual(entries[0], "/usr/bin")
+        for entry in entries:
+            self.assertNotIn("/opt/pipx", entry)
+
     def test_lint_sh_rejects_unknown_and_combined_flags(self) -> None:
         invalid_arg_sets = (
             ("--unknown",),
