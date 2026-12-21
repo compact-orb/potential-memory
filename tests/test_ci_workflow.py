@@ -361,6 +361,137 @@ class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("update-bootlaoder.sh", result.stderr)
 
+    def test_check_systemd_units_passes_recursive_errors_no(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _copy_systemd_units(tmp)
+            args_log = tmp / "systemd-analyze.args"
+            fake_bin = tmp / "bin"
+            fake_bin.mkdir()
+            fake_sa = fake_bin / "systemd-analyze"
+            fake_sa.write_text(
+                "#!/usr/bin/env bash\n"
+                f'printf "%s\\n" "$@" > "{args_log}"\n'
+                'echo "ansible-pull.service: Command '
+                "/usr/local/bin/ansible-pull-check.sh "
+                'is not executable: No such file or directory" >&2\n'
+                "exit 1\n",
+                encoding="utf-8",
+            )
+            fake_sa.chmod(fake_sa.stat().st_mode | stat.S_IXUSR)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+            result = _run_lint_func("check_systemd_units", tmp, env=env)
+            recorded = args_log.read_text(encoding="utf-8").splitlines()
+
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=f"stdout={result.stdout}\nstderr={result.stderr}",
+        )
+        self.assertEqual(
+            recorded[:3],
+            ["verify", "--man=no", "--recursive-errors=no"],
+        )
+        self.assertEqual(len(recorded), 7)
+
+    def test_recursive_errors_no_ignores_unrelated_host_units(self) -> None:
+        if shutil.which("systemd-analyze") is None:
+            self.skipTest("systemd-analyze is not installed")
+        with tempfile.TemporaryDirectory() as tmp_str:
+            root = Path(tmp_str)
+            sysdir = root / "usr" / "lib" / "systemd" / "system"
+            etcdir = root / "etc" / "systemd" / "system"
+            sysdir.mkdir(parents=True)
+            etcdir.mkdir(parents=True)
+
+            targets = (
+                "sysinit.target",
+                "basic.target",
+                "timers.target",
+                "multi-user.target",
+                "network-online.target",
+                "shutdown.target",
+                "slices.target",
+                "system.slice",
+                "-.slice",
+            )
+            for name in targets:
+                (sysdir / name).write_text(
+                    f"[Unit]\nDescription={name}\n",
+                    encoding="utf-8",
+                )
+
+            wants = sysdir / "timers.target.wants"
+            wants.mkdir()
+            (sysdir / "xfs_scrub_all.timer").write_text(
+                "[Unit]\nDescription=XFS scrub timer\n"
+                "[Timer]\nOnCalendar=weekly\n",
+                encoding="utf-8",
+            )
+            (sysdir / "xfs_scrub_all.service").write_text(
+                "[Unit]\nDescription=XFS scrub\n"
+                "[Service]\nSlice=system-xfs_scrub.slice\n"
+                "RemovedHostOption=yes\nExecStart=/bin/true\n",
+                encoding="utf-8",
+            )
+            (sysdir / "system-xfs_scrub.slice").write_text(
+                "[Unit]\nDescription=XFS scrub slice\n"
+                "[Slice]\nRemovedSliceOption=yes\n",
+                encoding="utf-8",
+            )
+            (wants / "xfs_scrub_all.timer").symlink_to(
+                "../xfs_scrub_all.timer"
+            )
+
+            bin_dir = root / "usr" / "bin"
+            bin_dir.mkdir(parents=True)
+            (root / "bin").symlink_to("usr/bin")
+            for prog in ("true", "flock"):
+                prog_path = bin_dir / prog
+                prog_path.write_text("#!/bin/sh\n", encoding="utf-8")
+                prog_path.chmod(prog_path.stat().st_mode | stat.S_IXUSR)
+
+            unit_names: list[str] = []
+            for ext in ("*.service", "*.timer", "*.path", "*.socket"):
+                for src in sorted((REPO_ROOT / "roles").rglob(ext)):
+                    shutil.copy2(src, etcdir / src.name)
+                    unit_names.append(src.name)
+
+            with_rec = subprocess.run(
+                [
+                    "systemd-analyze",
+                    "verify",
+                    "--man=no",
+                    f"--root={root}",
+                    *unit_names,
+                ],
+                capture_output=True,
+                check=False,
+                text=True,
+            )
+            without_rec = subprocess.run(
+                [
+                    "systemd-analyze",
+                    "verify",
+                    "--man=no",
+                    "--recursive-errors=no",
+                    f"--root={root}",
+                    *unit_names,
+                ],
+                capture_output=True,
+                check=False,
+                text=True,
+            )
+
+        with_rec_out = with_rec.stdout + with_rec.stderr
+        without_rec_out = without_rec.stdout + without_rec.stderr
+        self.assertIn("xfs_scrub_all.service", with_rec_out)
+        self.assertIn("system-xfs_scrub.slice", with_rec_out)
+        self.assertNotIn("xfs_scrub_all.service", without_rec_out)
+        self.assertNotIn("system-xfs_scrub.slice", without_rec_out)
+
     def test_find_test_python_skips_yaml_only_candidate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
