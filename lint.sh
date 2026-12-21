@@ -290,7 +290,17 @@ main() {
     if [[ "${mode}" != "lint" ]]; then
         run_unit_tests
     fi
-    echo "All checks passed."
+    case "${mode}" in
+        lint)
+            echo "Lint checks passed."
+            ;;
+        tests)
+            echo "Unit tests passed."
+            ;;
+        all)
+            echo "All checks passed."
+            ;;
+    esac
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

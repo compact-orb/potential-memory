@@ -3,6 +3,9 @@ portage_ebuild_repositories:
   - name: gentoo
     sync_uri: https://github.com/compact-orb/gentoo-mirror.git
     sync_openpgp_key_path: /usr/share/openpgp-keys/gentoo-release.asc
+  # Repositories below disable OpenPGP key refresh (false-nowarn) because
+  # their pinned keys under /etc/portage/keys/ are not published on WKD or
+  # public keyservers.
   - name: automatic-journey
     sync_uri: https://github.com/compact-orb/automatic-journey.git
     sync_openpgp_key_path: /etc/portage/keys/automatic-journey-repo.asc

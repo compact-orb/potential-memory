@@ -144,6 +144,8 @@ main() {
         printf '%s\n' "${missing_trust[@]}" | \
             gpg --batch --homedir "${homedir}" --import-ownertrust
         gpg --batch --check-trustdb --homedir "${homedir}"
+        # Root-invoked gpg --check-trustdb can rewrite trustdb.gpg with mode
+        # 0600, breaking non-root portage binary package verification.
         chmod -- ugo+r "${homedir}/trustdb.gpg"
         changed=true
     fi

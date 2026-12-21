@@ -58,6 +58,39 @@ class TestLintCli(unittest.TestCase):
                 self.assertIn(f"Unexpected argument: {args[1]}", res.stderr)
                 self.assertIn("Usage: lint.sh", res.stderr)
 
+    def test_mode_specific_completion_output(self) -> None:
+        cases = (
+            ((), "All checks passed.", True, True),
+            (("--lint-only",), "Lint checks passed.", True, False),
+            (("--tests-only",), "Unit tests passed.", False, True),
+        )
+        stubs = (
+            'set -euo pipefail; source "$1"; shift; '
+            'check_shell_scripts() { echo "RAN_LINT"; }; '
+            "check_python_tests() { :; }; "
+            "check_workflow_yaml() { :; }; "
+            "check_systemd_units() { :; }; "
+            "check_ansible() { :; }; "
+            'run_unit_tests() { echo "RAN_TESTS"; }; '
+            'main "$@"'
+        )
+        for args, expected_msg, expect_lint, expect_tests in cases:
+            with self.subTest(args=args):
+                res = subprocess.run(
+                    ["bash", "-c", stubs, "_", str(SCRIPT_PATH), *args],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertEqual(res.stderr, "")
+                lines = res.stdout.splitlines()
+                self.assertEqual(lines[-1], expected_msg)
+                self.assertEqual("RAN_LINT" in lines, expect_lint)
+                self.assertEqual("RAN_TESTS" in lines, expect_tests)
+
 
 if __name__ == "__main__":
     unittest.main()
