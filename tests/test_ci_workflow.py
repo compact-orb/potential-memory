@@ -67,6 +67,7 @@ class TestCiWorkflow(unittest.TestCase):
 
         self.assertIn("pull_request", triggers)
         self.assertIn("push", triggers)
+        self.assertIn("workflow_dispatch", triggers)
         push_config = triggers["push"]
         self.assertIsInstance(push_config, dict)
         assert isinstance(push_config, dict)
