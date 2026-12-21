@@ -166,8 +166,13 @@ validate_inputs() {
         exit 2
     fi
 
-    if [[ -z "${key_file}" || ! -f "${key_file}" ]]; then
-        log_error "Verification key file not found: ${key_file:-<empty>}"
+    if [[ -z "${key_file}" || "${key_file}" == -* ]]; then
+        log_error "Invalid key file path: ${key_file:-<empty>}"
+        exit 2
+    fi
+
+    if [[ ! -f "${key_file}" ]]; then
+        log_error "Verification key file not found: ${key_file}"
         exit 1
     fi
 

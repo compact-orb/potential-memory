@@ -1,4 +1,5 @@
-# Allow VLC helpers, Qt6 caches, temp lock files, and block udev metadata
+# Allow VLC ptrace read of gnome-shell (desktop integration), helpers, Qt6
+# caches, temp lock files, and block udev metadata.
 ptrace read peer=gnome-shell,
 
 @{bin}/ r,
