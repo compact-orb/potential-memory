@@ -22,6 +22,17 @@
           {{ _systemd_check.stdout in
              ['running', 'degraded', 'starting'] }}
 
+    - name: Check for host-local variable overrides
+      ansible.builtin.stat:
+        path: /etc/ansible/local-vars.yml
+      register: _local_vars_file
+      check_mode: false
+
+    - name: Load host-local variable overrides
+      ansible.builtin.include_vars:
+        file: /etc/ansible/local-vars.yml
+      when: _local_vars_file.stat.exists
+
   roles:
     - ansible_pull
     - bootloader

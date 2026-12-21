@@ -9,12 +9,23 @@ repositories, host hardening, AppArmor, zram, logind, ntsync, and Sunshine.
 > list to `/etc/security/authorized_keys` and configures `/etc/pam.d/sudo` to
 > accept it via `pam_ssh_agent_auth`.
 >
+> Passing `-e '{"sudo_ssh_authorized_keys": []}'` on the command line is
+> **ephemeral** when `ansible-pull.timer` is enabled: the hourly
+> `ansible-pull.service` invokes `verified-ansible-pull` without `-e` flags and
+> will silently restore the upstream default key on the next run.
+>
 > Before running `local.yml` on any host you do not share with that key holder,
-> override `sudo_ssh_authorized_keys` with your own key(s) or an empty list:
+> create a persistent host-local override file at `/etc/ansible/local-vars.yml`
+> owned by `root:root` with `0600` permissions (unprivileged write access would
+> allow privilege escalation via `sudo_ssh_authorized_keys`):
 >
 > ```bash
-> sudo ansible-playbook local.yml \
->   -e '{"sudo_ssh_authorized_keys": []}'
+> sudo install -d -o root -g root -m 0755 /etc/ansible
+> sudo install -o root -g root -m 0600 /dev/null /etc/ansible/local-vars.yml
+> sudo tee /etc/ansible/local-vars.yml >/dev/null <<'EOF'
+> ---
+> sudo_ssh_authorized_keys: []
+> EOF
 > ```
 >
 > Also review the host-wide service changes below: the `network` role disables
@@ -59,25 +70,57 @@ Ensure the target Gentoo host satisfies these prerequisites before running
    `roles/sunshine/files/10-boot.conf` starts Sunshine under `default.target`
    for `systemd --user` at boot, which requires `loginctl enable-linger <user>`
    on the target user account.
+5. **`sys-boot/shim` or `systemd-boot` EFI binaries**:
+   `roles/bootloader/files/update-bootloader.sh` exits with an error if neither
+   `/usr/share/shim/BOOT<ARCH>.EFI` nor
+   `/usr/lib/systemd/boot/efi/systemd-boot<arch>.efi[.signed]` is installed.
+6. **`/usr/sbin/visudo` (`app-admin/sudo`)**: `roles/security/tasks/main.yml`
+   validates `/etc/sudoers.d/wheel` with `/usr/sbin/visudo --check --file=%s`.
+7. **`pam_ssh_agent_auth` (`sys-auth/pam_ssh_agent_auth`)**:
+   `roles/security/files/pam-sudo` configures `/etc/pam.d/sudo` to authenticate
+   with `pam_ssh_agent_auth.so`.
+8. **`gpg` and `gpgconf` (`app-crypt/gnupg`)**:
+   `roles/portage/files/trust-binpkg-key.sh` runs `gpg` and `gpgconf` to import
+   and trust `binpkg.asc` in `/etc/portage/gnupg`.
+9. **`auditd.service` (`sys-process/audit`) and `apparmor.service`
+   (`sys-apps/apparmor`)**: `roles/apparmor/tasks/main.yml` enables and starts
+   both services.
+10. **`NetworkManager` (`net-misc/networkmanager`) and `sshd.service`
+    (`net-misc/openssh`)**: `roles/network/tasks/main.yml` enables
+    `NetworkManager-wait-online.service` and enables/starts
+    `NetworkManager.service` and `sshd.service`.
 
 ## Usage
 
 `local.yml` targets `localhost` with `connection: local` and
-`gather_facts: false`. A `pre_tasks` check runs `systemctl is-system-running`
-and sets `systemd_is_booted`, allowing the playbook to run both on booted
-systems and inside chroots (skipping live service starts/reloads when systemd
-is not booted).
+`gather_facts: false`. Its `pre_tasks` check `systemctl is-system-running` to
+set `systemd_is_booted` (allowing the playbook to run both on booted systems
+and inside chroots) and load `/etc/ansible/local-vars.yml` when present.
 
-Run locally with an explicit `sudo_ssh_authorized_keys` override:
+For persistent host-local overrides across both manual runs and hourly
+`ansible-pull.timer` runs, create `/etc/ansible/local-vars.yml` owned by
+`root:root` with mode `0600` (do not grant non-root write access, since
+modifying `sudo_ssh_authorized_keys` grants `sudo` privilege escalation):
+
+```bash
+sudo install -d -o root -g root -m 0755 /etc/ansible
+sudo install -o root -g root -m 0600 /dev/null /etc/ansible/local-vars.yml
+sudo tee /etc/ansible/local-vars.yml >/dev/null <<'EOF'
+---
+sudo_ssh_authorized_keys:
+  - "ssh-ed25519 AAAA... you@host"
+EOF
+```
+
+`local.yml` never creates, modifies, or removes `/etc/ansible/local-vars.yml`.
+Once it is in place, run `local.yml` directly:
 
 ```bash
 # Dry run first
-sudo ansible-playbook local.yml --check --diff \
-  -e '{"sudo_ssh_authorized_keys": ["ssh-ed25519 AAAA... you@host"]}'
+sudo ansible-playbook local.yml --check --diff
 
 # Apply configuration
-sudo ansible-playbook local.yml \
-  -e '{"sudo_ssh_authorized_keys": ["ssh-ed25519 AAAA... you@host"]}'
+sudo ansible-playbook local.yml
 ```
 
 To run directly from Git via `ansible-pull`:
@@ -85,12 +128,26 @@ To run directly from Git via `ansible-pull`:
 ```bash
 sudo ansible-pull \
   -U https://github.com/compact-orb/potential-memory.git \
-  -e '{"sudo_ssh_authorized_keys": []}' \
   local.yml
+```
+
+You can still pass `-e` flags for one-off runs (extra variables take precedence
+over both `/etc/ansible/local-vars.yml` and role defaults), but remember that
+`-e` overrides are ephemeral and will be overwritten on the next hourly
+`ansible-pull.timer` run unless persisted in `/etc/ansible/local-vars.yml`:
+
+```bash
+sudo ansible-playbook local.yml --check --diff \
+  -e '{"sudo_ssh_authorized_keys": []}'
 ```
 
 ## Variables
 
+- **`/etc/ansible/local-vars.yml`** (optional, operator-managed, `root:root`
+  `0600`): Loaded in `local.yml` `pre_tasks` via `ansible.builtin.include_vars`
+  when present. Overrides `vars/main.yml` and role defaults persistently across
+  hourly `ansible-pull.timer` runs, while still allowing `-e` extra variables to
+  override values for one-off runs.
 - **`vars/main.yml`**:
   - `binpkg_repositories`: Maps Portage repository names to binary package base
     URLs. Currently defines `binpkg_repositories.automatic-journey` pointing to
@@ -169,6 +226,10 @@ sudo ansible-pull \
     for `graphical-session.target`.
 
 ## Validation
+
+Local validation uses the same packages installed by `.github/workflows/ci.yml`:
+`ansible-core`, `ansible-lint`, `python3-jinja2`, `python3-yaml`, `shellcheck`,
+`systemd` (for `systemd-analyze`), and `yamllint`.
 
 Run all lint checks and unit tests together:
 
