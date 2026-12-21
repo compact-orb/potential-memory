@@ -5,6 +5,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: >-
@@ -47,6 +48,10 @@ jobs:
             yamllint
 
       - name: Run Lint & Syntax Checks
+        # Prefer apt's /usr/bin/ansible* over the runner's preinstalled
+        # /opt/pipx venv.
+        env:
+          PATH: /usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/bin
         run: ./lint.sh --lint-only
 
       - name: Run Unit Tests

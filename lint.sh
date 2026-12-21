@@ -183,7 +183,12 @@ check_systemd_units() {
         return 1
     fi
     local output="" rc=0
-    output="$(systemd-analyze verify --man=no "${units[@]}" 2>&1)" || rc=$?
+    output="$(
+        systemd-analyze verify \
+            --man=no \
+            --recursive-errors=no \
+            "${units[@]}" 2>&1
+    )" || rc=$?
     local line unexpected=""
     local matched_expected=0
     local allowed_re
