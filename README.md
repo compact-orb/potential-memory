@@ -243,3 +243,12 @@ Or run lint checks and unit tests separately:
 ./lint.sh --lint-only
 ./lint.sh --tests-only
 ```
+
+To verify overlay allowlist parity against a local checkout of
+`compact-orb/fluffy-couscous`:
+
+```bash
+./scripts/check_overlay_allowlist.py \
+  --defaults roles/portage/defaults/main.yml \
+  --overlays /path/to/fluffy-couscous/portage/stage3/package.unmask/overlays
+```
