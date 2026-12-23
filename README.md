@@ -248,7 +248,13 @@ To verify overlay allowlist parity against a local checkout of
 `compact-orb/fluffy-couscous`:
 
 ```bash
-./scripts/check_overlay_allowlist.py \
-  --defaults roles/portage/defaults/main.yml \
-  --overlays /path/to/fluffy-couscous/portage/stage3/package.unmask/overlays
+PYTHONDONTWRITEBYTECODE=1 python3 \
+  /path/to/fluffy-couscous/lib/check_overlay_allowlist.py \
+  --defaults-file roles/portage/defaults/main.yml \
+  --mask-file /path/to/fluffy-couscous/portage/stage3/package.mask/overlays \
+  --unmask-file \
+  /path/to/fluffy-couscous/portage/stage3/package.unmask/overlays
 ```
+
+Pass `--warn-only` to emit a GitHub Actions warning annotation and exit `0`
+on allowlist drift (parse and I/O errors still exit `2`).
