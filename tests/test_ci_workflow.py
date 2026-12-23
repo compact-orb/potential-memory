@@ -285,6 +285,63 @@ class TestCiWorkflow(unittest.TestCase):
                 self.assertEqual(res.returncode, 2)
                 self.assertIn("Usage:", res.stderr)
 
+    def test_ci_checks_out_fluffy_couscous_and_runs_drift_check(self) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict)
+        ci_job = jobs.get("ci")
+        assert isinstance(ci_job, dict)
+        steps = ci_job.get("steps")
+        assert isinstance(steps, list)
+
+        lint_idx = -1
+        test_idx = -1
+        checkout_idx = -1
+        drift_idx = -1
+        checkout_step: dict[object, object] | None = None
+        drift_cmd = ""
+
+        for idx, step in enumerate(steps):
+            if not isinstance(step, dict):
+                continue
+            run_cmd = step.get("run")
+            if isinstance(run_cmd, str):
+                stripped = run_cmd.strip()
+                if stripped == "./lint.sh --lint-only":
+                    lint_idx = idx
+                elif stripped == "./lint.sh --tests-only":
+                    test_idx = idx
+                elif "check_overlay_allowlist.py" in stripped:
+                    drift_idx = idx
+                    drift_cmd = stripped
+            step_with = step.get("with")
+            if (
+                isinstance(step_with, dict)
+                and step_with.get("repository") == "compact-orb/fluffy-couscous"
+            ):
+                checkout_idx = idx
+                checkout_step = step
+
+        self.assertIsNotNone(checkout_step)
+        assert checkout_step is not None
+        self.assertEqual(checkout_step.get("uses"), "actions/checkout@v7")
+        step_with = checkout_step.get("with")
+        assert isinstance(step_with, dict)
+        self.assertEqual(step_with.get("fetch-depth"), 1)
+        self.assertIs(step_with.get("persist-credentials"), False)
+        checkout_path = step_with.get("path")
+        self.assertIsInstance(checkout_path, str)
+
+        self.assertGreater(checkout_idx, lint_idx)
+        self.assertGreater(checkout_idx, test_idx)
+        self.assertGreater(drift_idx, checkout_idx)
+        self.assertIn("--defaults roles/portage/defaults/main.yml", drift_cmd)
+        expected_overlays = (
+            f"--overlays {checkout_path}"
+            "/portage/stage3/package.unmask/overlays"
+        )
+        self.assertIn(expected_overlays, drift_cmd)
+
 
 class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
     """Regression tests for lint.sh workflow YAML and systemd checks."""

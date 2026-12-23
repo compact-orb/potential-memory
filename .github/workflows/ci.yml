@@ -56,3 +56,17 @@ jobs:
 
       - name: Run Unit Tests
         run: ./lint.sh --tests-only
+
+      - name: Checkout fluffy-couscous
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          path: fluffy-couscous
+          persist-credentials: false
+          repository: compact-orb/fluffy-couscous
+
+      - name: Check Overlay Allowlist Drift
+        run: >-
+          ./scripts/check_overlay_allowlist.py
+          --defaults roles/portage/defaults/main.yml
+          --overlays fluffy-couscous/portage/stage3/package.unmask/overlays

@@ -16,9 +16,11 @@ portage_ebuild_repositories:
     sync_openpgp_key_refresh: false-nowarn
     community_overlay: true
     unmask_packages:
+      - dev-libs/nanopb
       - dev-python/icoextract
       - dev-vcs/fvs2
       - games-util/bottles
+      - games-util/chiaki-ng
       - games-util/umu-launcher
       - media-gfx/vkbasalt-cli
   - name: steam-overlay

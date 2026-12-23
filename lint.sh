@@ -78,14 +78,18 @@ check_python_tests() {
     py_bin="$(find_yaml_python)"
     local -a py_files=()
     local candidate
+    local -a py_dirs=(tests)
+    if [[ -d scripts ]]; then
+        py_dirs=(scripts tests)
+    fi
     while IFS= read -r -d '' candidate; do
         py_files+=("${candidate}")
     done < <(
-        find tests -type f -name '*.py' -print0 |
+        find "${py_dirs[@]}" -type f -name '*.py' -print0 |
             LC_ALL=C sort --zero-terminated
     )
     if [[ ${#py_files[@]} -eq 0 ]]; then
-        echo "ERROR: No Python test files found under tests/" >&2
+        echo "ERROR: No Python files found under scripts/ or tests/" >&2
         exit 1
     fi
     local tmp_cache rc=0
@@ -97,7 +101,7 @@ check_python_tests() {
         return "${rc}"
     fi
     check_line_length "${py_files[@]}"
-    echo "Checked ${#py_files[@]} Python test files."
+    echo "Checked ${#py_files[@]} Python files."
 }
 
 check_workflow_yaml() {
