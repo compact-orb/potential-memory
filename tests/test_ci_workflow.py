@@ -67,11 +67,31 @@ class TestCiWorkflow(unittest.TestCase):
 
         self.assertIn("pull_request", triggers)
         self.assertIn("push", triggers)
+        self.assertIn("schedule", triggers)
         self.assertIn("workflow_dispatch", triggers)
         push_config = triggers["push"]
         self.assertIsInstance(push_config, dict)
         assert isinstance(push_config, dict)
         self.assertEqual(push_config.get("branches"), ["main"])
+
+        schedule_config = triggers["schedule"]
+        self.assertIsInstance(schedule_config, list)
+        assert isinstance(schedule_config, list)
+        self.assertEqual(schedule_config, [{"cron": "0 6 * * *"}])
+
+    def test_ci_job_skips_schedule_events(self) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        self.assertIsInstance(jobs, dict)
+        assert isinstance(jobs, dict)
+
+        ci_job = jobs.get("ci")
+        self.assertIsInstance(ci_job, dict)
+        assert isinstance(ci_job, dict)
+        self.assertEqual(
+            ci_job.get("if"),
+            "${{ github.event_name != 'schedule' }}",
+        )
 
     def test_concurrency_cancels_only_pull_request_runs(self) -> None:
         workflow = _load_ci_workflow()
@@ -159,36 +179,34 @@ class TestCiWorkflow(unittest.TestCase):
         self.assertIsInstance(jobs, dict)
         assert isinstance(jobs, dict)
 
+        ci_job = jobs.get("ci")
+        self.assertIsInstance(ci_job, dict)
+        assert isinstance(ci_job, dict)
+        steps = ci_job.get("steps", [])
+        self.assertIsInstance(steps, list)
+        assert isinstance(steps, list)
+
         required_packages = (
             "python3-jinja2",
             "python3-yaml",
         )
         apt_install_steps = 0
-        for job_id, job in jobs.items():
-            if not isinstance(job, dict):
+        for step in steps:
+            if not isinstance(step, dict):
                 continue
-            steps = job.get("steps", [])
-            if not isinstance(steps, list):
+            run_cmd = step.get("run")
+            if (
+                not isinstance(run_cmd, str)
+                or "apt-get install" not in run_cmd
+            ):
                 continue
-            for step in steps:
-                if not isinstance(step, dict):
-                    continue
-                run_cmd = step.get("run")
-                if (
-                    not isinstance(run_cmd, str)
-                    or "apt-get install" not in run_cmd
-                ):
-                    continue
-                apt_install_steps += 1
-                for pkg in required_packages:
-                    self.assertIn(
-                        pkg,
-                        run_cmd,
-                        msg=(
-                            f"Job {job_id} apt-get step must declare "
-                            f"{pkg}"
-                        ),
-                    )
+            apt_install_steps += 1
+            for pkg in required_packages:
+                self.assertIn(
+                    pkg,
+                    run_cmd,
+                    msg=f"Job ci apt-get step must declare {pkg}",
+                )
         self.assertGreater(apt_install_steps, 0)
 
     def test_unit_test_step_uses_lint_sh_tests_only(self) -> None:
@@ -285,7 +303,7 @@ class TestCiWorkflow(unittest.TestCase):
                 self.assertEqual(res.returncode, 2)
                 self.assertIn("Usage:", res.stderr)
 
-    def test_ci_checks_out_fluffy_couscous_and_runs_drift_check(self) -> None:
+    def test_ci_job_excludes_cross_repo_drift_check(self) -> None:
         workflow = _load_ci_workflow()
         jobs = workflow.get("jobs")
         assert isinstance(jobs, dict)
@@ -294,53 +312,117 @@ class TestCiWorkflow(unittest.TestCase):
         steps = ci_job.get("steps")
         assert isinstance(steps, list)
 
-        lint_idx = -1
-        test_idx = -1
-        checkout_idx = -1
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            run_cmd = step.get("run")
+            if isinstance(run_cmd, str):
+                self.assertNotIn("check_overlay_allowlist.py", run_cmd)
+            step_with = step.get("with")
+            if isinstance(step_with, dict):
+                self.assertNotEqual(
+                    step_with.get("repository"),
+                    "compact-orb/fluffy-couscous",
+                )
+
+    def test_overlay_drift_job_is_isolated_and_uses_canonical_script(
+        self,
+    ) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict)
+        drift_job = jobs.get("overlay-allowlist-drift")
+        self.assertIsInstance(drift_job, dict)
+        assert isinstance(drift_job, dict)
+
+        self.assertEqual(drift_job.get("timeout-minutes"), 10)
+        self.assertEqual(
+            drift_job.get("continue-on-error"),
+            "${{ github.event_name == 'pull_request' }}",
+        )
+        self.assertNotIn("if", drift_job)
+
+        steps = drift_job.get("steps")
+        self.assertIsInstance(steps, list)
+        assert isinstance(steps, list)
+
+        self_checkout_idx = -1
+        cross_checkout_idx = -1
+        pyyaml_idx = -1
         drift_idx = -1
-        checkout_step: dict[object, object] | None = None
+        cross_checkout_step: dict[object, object] | None = None
+        drift_step: dict[object, object] | None = None
         drift_cmd = ""
 
         for idx, step in enumerate(steps):
             if not isinstance(step, dict):
                 continue
+            step_with = step.get("with")
+            if step.get("uses") == "actions/checkout@v7":
+                if (
+                    isinstance(step_with, dict)
+                    and step_with.get("repository")
+                    == "compact-orb/fluffy-couscous"
+                ):
+                    cross_checkout_idx = idx
+                    cross_checkout_step = step
+                else:
+                    self_checkout_idx = idx
             run_cmd = step.get("run")
             if isinstance(run_cmd, str):
-                stripped = run_cmd.strip()
-                if stripped == "./lint.sh --lint-only":
-                    lint_idx = idx
-                elif stripped == "./lint.sh --tests-only":
-                    test_idx = idx
-                elif "check_overlay_allowlist.py" in stripped:
+                if "python3-yaml" in run_cmd and "apt-get install" in run_cmd:
+                    pyyaml_idx = idx
+                if "check_overlay_allowlist.py" in run_cmd:
                     drift_idx = idx
-                    drift_cmd = stripped
-            step_with = step.get("with")
-            if (
-                isinstance(step_with, dict)
-                and step_with.get("repository") == "compact-orb/fluffy-couscous"
-            ):
-                checkout_idx = idx
-                checkout_step = step
+                    drift_step = step
+                    drift_cmd = run_cmd
 
-        self.assertIsNotNone(checkout_step)
-        assert checkout_step is not None
-        self.assertEqual(checkout_step.get("uses"), "actions/checkout@v7")
-        step_with = checkout_step.get("with")
+        self.assertGreaterEqual(self_checkout_idx, 0)
+        self.assertIsNotNone(cross_checkout_step)
+        assert cross_checkout_step is not None
+        step_with = cross_checkout_step.get("with")
         assert isinstance(step_with, dict)
         self.assertEqual(step_with.get("fetch-depth"), 1)
         self.assertIs(step_with.get("persist-credentials"), False)
         checkout_path = step_with.get("path")
-        self.assertIsInstance(checkout_path, str)
+        self.assertEqual(checkout_path, "fluffy-couscous")
 
-        self.assertGreater(checkout_idx, lint_idx)
-        self.assertGreater(checkout_idx, test_idx)
-        self.assertGreater(drift_idx, checkout_idx)
-        self.assertIn("--defaults roles/portage/defaults/main.yml", drift_cmd)
-        expected_overlays = (
-            f"--overlays {checkout_path}"
-            "/portage/stage3/package.unmask/overlays"
+        self.assertGreater(cross_checkout_idx, self_checkout_idx)
+        self.assertGreater(pyyaml_idx, -1)
+        self.assertGreater(drift_idx, cross_checkout_idx)
+        self.assertGreater(drift_idx, pyyaml_idx)
+
+        self.assertIsNotNone(drift_step)
+        assert drift_step is not None
+        drift_env = drift_step.get("env")
+        self.assertIsInstance(drift_env, dict)
+        assert isinstance(drift_env, dict)
+        self.assertEqual(
+            drift_env.get("EVENT_NAME"),
+            "${{ github.event_name }}",
         )
-        self.assertIn(expected_overlays, drift_cmd)
+
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1 python3", drift_cmd)
+        self.assertIn(
+            f"{checkout_path}/lib/check_overlay_allowlist.py",
+            drift_cmd,
+        )
+        self.assertIn(
+            "--defaults-file roles/portage/defaults/main.yml",
+            drift_cmd,
+        )
+        self.assertIn(
+            f"--mask-file {checkout_path}"
+            "/portage/stage3/package.mask/overlays",
+            drift_cmd,
+        )
+        self.assertIn(
+            f"--unmask-file {checkout_path}"
+            "/portage/stage3/package.unmask/overlays",
+            drift_cmd,
+        )
+        self.assertIn("pull_request", drift_cmd)
+        self.assertIn("--warn-only", drift_cmd)
 
 
 class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
