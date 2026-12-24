@@ -78,7 +78,7 @@
         dest: "/etc/nginx/conf.d/{{ nginx_vhost_name }}.conf"
         owner: root
         group: root
-        mode: '0644'
+        mode: '0600'
       no_log: "{{ (nginx_subpath | length > 0) | bool }}"
       notify: Reload nginx
 
@@ -131,6 +131,6 @@
     dest: "/etc/nginx/conf.d/{{ nginx_vhost_name }}.conf"
     owner: root
     group: root
-    mode: '0644'
+    mode: '0600'
   no_log: "{{ (nginx_subpath | length > 0) | bool }}"
   notify: Reload nginx

@@ -290,7 +290,7 @@ class TestVaultwardenRole(unittest.TestCase):
         self.assertIn("proxy_pass http://127.0.0.1:8000;", no_ka)
         self.assertNotIn("upstream ", no_ka)
 
-        # Verify no_log on both template tasks in vhost.yml
+        # Verify no_log and 0600 mode on both template tasks in vhost.yml
         vhost_tasks = yaml.safe_load(
             (NGINX_ROLE_DIR / "tasks" / "vhost.yml").read_text(
                 encoding="utf-8"
@@ -309,6 +309,9 @@ class TestVaultwardenRole(unittest.TestCase):
                 task.get("no_log"),
                 "{{ (nginx_subpath | length > 0) | bool }}",
             )
+            template_args = task["ansible.builtin.template"]
+            assert isinstance(template_args, dict)
+            self.assertEqual(template_args.get("mode"), "0600")
 
         # Live Ansible assertion checks for valid/invalid subpath inputs
         assert_task = vhost_tasks[0]
