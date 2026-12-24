@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import ipaddress
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -319,6 +321,98 @@ class TestUpdateBunnyIps(unittest.TestCase):
         self.assertEqual(fw_svc["NoNewPrivileges"], "yes")
         self.assertEqual(fw_svc["ProtectSystem"], "strict")
         self.assertTrue(os.access(SCRIPT_PATH, os.X_OK))
+
+    def test_update_nginx_files_rolls_back_on_second_write_oserror(
+        self,
+    ) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            geo.write_text("OLD GEO\n", encoding="utf-8")
+            realip.write_text("OLD REALIP\n", encoding="utf-8")
+
+            real_atomic = mod.atomic_write
+
+            def _fail_realip(
+                path: Path, content: str, mode: int = 0o644
+            ) -> None:
+                if path == realip and content == "NEW REALIP\n":
+                    raise OSError("simulated disk full")
+                real_atomic(path, content, mode)
+
+            with mock.patch.object(mod, "atomic_write", _fail_realip):
+                with self.assertRaises(OSError):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertEqual(geo.read_text(encoding="utf-8"), "OLD GEO\n")
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "OLD REALIP\n"
+            )
+
+            # When neither file existed beforehand, rollback unlinks geo_path.
+            geo.unlink()
+            realip.unlink()
+            with mock.patch.object(mod, "atomic_write", _fail_realip):
+                with self.assertRaises(OSError):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertFalse(geo.exists())
+            self.assertFalse(realip.exists())
+
+    def test_main_acquires_exclusive_flock_and_waits_on_contention(
+        self,
+    ) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            nft = tmp / "edge.nft"
+            lock_file = tmp / ".update-bunny-ips.lock"
+            cfg = tmp / "edge.conf"
+            cfg.write_text(
+                "BUNNY_ENABLED=false\n"
+                "FIREWALL_ENABLED=false\n"
+                f"NGINX_BUNNY_GEO={geo}\n"
+                f"NGINX_BUNNY_REALIP={realip}\n"
+                f"NFT_RULESET={nft}\n",
+                encoding="utf-8",
+            )
+
+            done = threading.Event()
+            errors: list[BaseException] = []
+            result: list[int] = []
+
+            def _worker() -> None:
+                try:
+                    result.append(mod.main(["--config", str(cfg)]))
+                except BaseException as exc:
+                    errors.append(exc)
+                finally:
+                    done.set()
+
+            with lock_file.open("a+", encoding="utf-8") as holder:
+                fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+                worker = threading.Thread(target=_worker)
+                worker.start()
+                self.assertFalse(done.wait(timeout=0.2))
+                fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+                worker.join(timeout=5.0)
+
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(result, [0])
+
+            # Lock must be released after main() completes.
+            with lock_file.open("a+", encoding="utf-8") as check_handle:
+                fcntl.flock(
+                    check_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB
+                )
+                fcntl.flock(check_handle.fileno(), fcntl.LOCK_UN)
 
 
 if __name__ == "__main__":

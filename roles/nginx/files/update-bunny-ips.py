@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import ipaddress
 import json
 import os
@@ -26,6 +27,7 @@ ALLOWED_KEYS = frozenset(
         "FIREWALL_ENABLED",
         "FIREWALL_ALLOW_BUNNY",
         "EXTRA_CIDRS",
+        "LOCK_FILE",
         "BUNNY_IPV4_URL",
         "BUNNY_IPV6_URL",
         "MIN_IPV4_COUNT",
@@ -244,6 +246,13 @@ def _nginx_is_active() -> bool:
     return res.returncode == 0
 
 
+def _restore_file(path: Path, old_content: str | None) -> None:
+    if old_content is not None:
+        atomic_write(path, old_content)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def update_nginx_files(
     geo_path: Path, realip_path: Path, geo_text: str, realip_text: str
 ) -> bool:
@@ -258,8 +267,19 @@ def update_nginx_files(
     if old_geo == geo_text and old_realip == realip_text:
         return False
 
-    atomic_write(geo_path, geo_text)
-    atomic_write(realip_path, realip_text)
+    try:
+        atomic_write(geo_path, geo_text)
+        atomic_write(realip_path, realip_text)
+    except OSError:
+        try:
+            _restore_file(geo_path, old_geo)
+        except OSError:
+            pass
+        try:
+            _restore_file(realip_path, old_realip)
+        except OSError:
+            pass
+        raise
 
     if _nginx_is_active():
         test = subprocess.run(
@@ -269,14 +289,8 @@ def update_nginx_files(
             check=False,
         )
         if test.returncode != 0:
-            if old_geo is not None:
-                atomic_write(geo_path, old_geo)
-            else:
-                geo_path.unlink(missing_ok=True)
-            if old_realip is not None:
-                atomic_write(realip_path, old_realip)
-            else:
-                realip_path.unlink(missing_ok=True)
+            _restore_file(geo_path, old_geo)
+            _restore_file(realip_path, old_realip)
             raise RuntimeError(
                 f"nginx -t failed; rolled back:\n{test.stderr}"
             )
@@ -344,6 +358,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"Config file path (default: {DEFAULT_CONFIG})",
     )
     parser.add_argument(
+        "--lock-file",
+        type=Path,
+        default=None,
+        help=(
+            "Exclusive lock file path "
+            "(default: .update-bunny-ips.lock beside NGINX_BUNNY_GEO)"
+        ),
+    )
+    parser.add_argument(
         "--skip-fetch",
         action="store_true",
         help=(
@@ -378,6 +401,12 @@ def main(argv: list[str] | None = None) -> int:
     nft_path = Path(
         cfg.get("NFT_RULESET", "/etc/nftables.d/nginx-edge-filter.nft")
     )
+    if args.lock_file is not None:
+        lock_path = args.lock_file
+    elif cfg.get("LOCK_FILE"):
+        lock_path = Path(cfg["LOCK_FILE"])
+    else:
+        lock_path = geo_path.parent / ".update-bunny-ips.lock"
     extra_raw = [
         item.strip()
         for item in cfg.get("EXTRA_CIDRS", "").split(",")
@@ -385,38 +414,44 @@ def main(argv: list[str] | None = None) -> int:
     ]
     extra_v4, extra_v6 = parse_networks(extra_raw)
 
-    bunny_v4: list[ipaddress.IPv4Network] = []
-    bunny_v6: list[ipaddress.IPv6Network] = []
-    if bunny_enabled and not args.skip_fetch:
-        raw_v4 = fetch_json_list(v4_url)
-        raw_v6 = fetch_json_list(v6_url)
-        bunny_v4, _ = parse_networks(raw_v4, family=4)
-        _, bunny_v6 = parse_networks(raw_v6, family=6)
-        if len(bunny_v4) < min_v4 or len(bunny_v6) < min_v6:
-            raise RuntimeError(
-                f"Bunny IP sanity floor failed: "
-                f"v4={len(bunny_v4)} (min {min_v4}), "
-                f"v6={len(bunny_v6)} (min {min_v6})"
-            )
-        update_nginx_files(
-            geo_path,
-            realip_path,
-            render_bunny_geo(bunny_v4, bunny_v6),
-            render_bunny_realip(bunny_v4, bunny_v6),
-        )
-    elif fw_enabled and fw_allow_bunny:
-        bunny_v4, bunny_v6 = read_cached_geo(geo_path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock_handle:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        try:
+            bunny_v4: list[ipaddress.IPv4Network] = []
+            bunny_v6: list[ipaddress.IPv6Network] = []
+            if bunny_enabled and not args.skip_fetch:
+                raw_v4 = fetch_json_list(v4_url)
+                raw_v6 = fetch_json_list(v6_url)
+                bunny_v4, _ = parse_networks(raw_v4, family=4)
+                _, bunny_v6 = parse_networks(raw_v6, family=6)
+                if len(bunny_v4) < min_v4 or len(bunny_v6) < min_v6:
+                    raise RuntimeError(
+                        f"Bunny IP sanity floor failed: "
+                        f"v4={len(bunny_v4)} (min {min_v4}), "
+                        f"v6={len(bunny_v6)} (min {min_v6})"
+                    )
+                update_nginx_files(
+                    geo_path,
+                    realip_path,
+                    render_bunny_geo(bunny_v4, bunny_v6),
+                    render_bunny_realip(bunny_v4, bunny_v6),
+                )
+            elif fw_enabled and fw_allow_bunny:
+                bunny_v4, bunny_v6 = read_cached_geo(geo_path)
 
-    if fw_enabled:
-        combined_v4 = list(extra_v4)
-        combined_v6 = list(extra_v6)
-        if fw_allow_bunny:
-            combined_v4.extend(bunny_v4)
-            combined_v6.extend(bunny_v6)
-        collapsed_v4 = list(ipaddress.collapse_addresses(combined_v4))
-        collapsed_v6 = list(ipaddress.collapse_addresses(combined_v6))
-        ruleset = render_nft_ruleset(collapsed_v4, collapsed_v6)
-        update_nftables(nft_path, ruleset)
+            if fw_enabled:
+                combined_v4 = list(extra_v4)
+                combined_v6 = list(extra_v6)
+                if fw_allow_bunny:
+                    combined_v4.extend(bunny_v4)
+                    combined_v6.extend(bunny_v6)
+                collapsed_v4 = list(ipaddress.collapse_addresses(combined_v4))
+                collapsed_v6 = list(ipaddress.collapse_addresses(combined_v6))
+                ruleset = render_nft_ruleset(collapsed_v4, collapsed_v6)
+                update_nftables(nft_path, ruleset)
+        finally:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
     return 0
 

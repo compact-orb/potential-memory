@@ -206,6 +206,7 @@ class TestVaultwardenRole(unittest.TestCase):
         self.assertIn("server 127.0.0.1:8000;", tls)
         self.assertIn("keepalive 16;", tls)
         self.assertIn("proxy_pass http://vaultwarden_backend;", tls)
+        self.assertNotIn("proxy_ssl_name", tls)
         self.assertIn("proxy_set_header Upgrade $http_upgrade;", tls)
         self.assertIn("proxy_set_header Connection $connection_upgrade;", tls)
         self.assertIn("proxy_set_header Host $host;", tls)
@@ -243,7 +244,23 @@ class TestVaultwardenRole(unittest.TestCase):
         self.assertIn("proxy_pass https://secure_app_backend;", https_up)
         self.assertIn("proxy_ssl_verify on;", https_up)
         self.assertIn("proxy_ssl_server_name on;", https_up)
+        self.assertIn("proxy_ssl_name backend.internal;", https_up)
         self.assertIn("real_ip_recursive on;", https_up)
+
+        ctx["nginx_upstream"] = "https://backend.internal:8443"
+        https_port = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("server backend.internal:8443;", https_port)
+        self.assertIn("proxy_ssl_name backend.internal;", https_port)
+
+        ctx["nginx_upstream"] = "https://[2001:db8::1]:8443"
+        https_v6_port = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("server [2001:db8::1]:8443;", https_v6_port)
+        self.assertIn("proxy_ssl_name 2001:db8::1;", https_v6_port)
+
+        ctx["nginx_upstream"] = "https://[2001:db8::1]"
+        https_v6 = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("server [2001:db8::1]:443;", https_v6)
+        self.assertIn("proxy_ssl_name 2001:db8::1;", https_v6)
 
     def test_nginx_vhost_subpath_edge_only_and_validation(self) -> None:
         env = _make_jinja_env(NGINX_TEMPLATES_DIR)
@@ -823,6 +840,187 @@ class TestVaultwardenRole(unittest.TestCase):
             )
             self.assertNotEqual(bad_res.returncode, 0)
             self.assertIn("Disallowed key", bad_res.stderr)
+
+    def test_configure_no_log_and_assertions(self) -> None:
+        cfg_tasks = yaml.safe_load(
+            (ROLE_DIR / "tasks" / "configure.yml").read_text(encoding="utf-8")
+        )
+        assert isinstance(cfg_tasks, list)
+        render_tasks = [
+            t
+            for t in cfg_tasks
+            if isinstance(t, dict)
+            and t.get("name") == "Render /etc/vaultwarden/vaultwarden.conf"
+        ]
+        self.assertEqual(len(render_tasks), 1)
+        self.assertEqual(
+            render_tasks[0].get("no_log"),
+            "{{ (vaultwarden_subpath | length > 0) | bool }}",
+        )
+
+        assert_task = cfg_tasks[0]
+        base_vars = {
+            "vaultwarden_domain": "https://vault.example.com",
+            "vaultwarden_origin_domain": "origin.example.com",
+            "vaultwarden_subpath": "",
+            "vaultwarden_certbot_enabled": True,
+            "vaultwarden_certbot_email": "ops@example.com",
+            "vaultwarden_extra_env": {"SMTP_PORT": "587"},
+        }
+        with tempfile.TemporaryDirectory() as tmp_str:
+            pb = Path(tmp_str) / "probe.yml"
+
+            def _run(overrides: dict[str, object]) -> int:
+                vars_map = dict(base_vars)
+                vars_map.update(overrides)
+                pb.write_text(
+                    yaml.safe_dump(
+                        [
+                            {
+                                "name": "Probe configure.yml assertions",
+                                "hosts": "localhost",
+                                "connection": "local",
+                                "gather_facts": False,
+                                "vars": vars_map,
+                                "tasks": [assert_task],
+                            }
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                res = subprocess.run(
+                    ["ansible-playbook", "--inventory=localhost,", str(pb)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                return res.returncode
+
+            self.assertEqual(_run({}), 0)
+            self.assertEqual(
+                _run(
+                    {
+                        "vaultwarden_domain": (
+                            "https://vault.example.com:8443/secret"
+                        ),
+                        "vaultwarden_subpath": "/secret",
+                    }
+                ),
+                0,
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_domain": "http://vault.example.com"}), 0
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_origin_domain": "-bad.example.com"}), 0
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_subpath": "/mismatch"}), 0
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_extra_env": {"bad_key": "1"}}), 0
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_extra_env": {"GOOD_KEY": "a\nb"}}), 0
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_certbot_email": ""}), 0
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_certbot_email": "-bad@example.com"}), 0
+            )
+
+    def test_configure_public_host_extraction_and_vhost_compat(self) -> None:
+        cfg_tasks = yaml.safe_load(
+            (ROLE_DIR / "tasks" / "configure.yml").read_text(encoding="utf-8")
+        )
+        vhost_tasks = yaml.safe_load(
+            (NGINX_ROLE_DIR / "tasks" / "vhost.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        derive_task = next(
+            t
+            for t in cfg_tasks
+            if isinstance(t, dict)
+            and t.get("name")
+            == "Derive public hostname from vaultwarden_domain"
+        )
+        vhost_assert_task = vhost_tasks[0]
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            pb = Path(tmp_str) / "probe.yml"
+            for domain, subpath in (
+                ("https://vault.example.com", ""),
+                ("https://vault.example.com:8443/secret", "/secret"),
+            ):
+                pb.write_text(
+                    yaml.safe_dump(
+                        [
+                            {
+                                "name": "Probe public host and vhost assert",
+                                "hosts": "localhost",
+                                "connection": "local",
+                                "gather_facts": False,
+                                "vars": {
+                                    "vaultwarden_domain": domain,
+                                    "vaultwarden_origin_domain": (
+                                        "origin.example.com"
+                                    ),
+                                    "nginx_vhost_name": "vaultwarden",
+                                    "nginx_cert_domain": "origin.example.com",
+                                    "nginx_server_names": (
+                                        "{{ [vaultwarden_origin_domain, "
+                                        "_vaultwarden_public_host] | unique }}"
+                                    ),
+                                    "nginx_certbot_webroot": (
+                                        "/var/lib/certbot/webroot"
+                                    ),
+                                    "nginx_client_max_body_size": "525M",
+                                    "nginx_trusted_proxies": [],
+                                    "nginx_real_ip_header": "X-Forwarded-For",
+                                    "nginx_proxy_read_timeout": "",
+                                    "nginx_extra_location_config": [],
+                                    "nginx_upstream": "http://127.0.0.1:8000",
+                                    "nginx_upstream_keepalive": 16,
+                                    "nginx_subpath": subpath,
+                                    "nginx_certbot_enabled": False,
+                                    "nginx_certbot_email": "",
+                                },
+                                "tasks": [
+                                    derive_task,
+                                    {
+                                        "name": "Verify extracted hostname",
+                                        "ansible.builtin.assert": {
+                                            "that": [
+                                                "_vaultwarden_public_host == "
+                                                "'vault.example.com'"
+                                            ]
+                                        },
+                                    },
+                                    vhost_assert_task,
+                                ],
+                            }
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                res = subprocess.run(
+                    ["ansible-playbook", "--inventory=localhost,", str(pb)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                self.assertEqual(
+                    res.returncode,
+                    0,
+                    msg=(
+                        f"domain={domain}\n"
+                        f"stdout={res.stdout}\nstderr={res.stderr}"
+                    ),
+                )
 
 
 if __name__ == "__main__":
