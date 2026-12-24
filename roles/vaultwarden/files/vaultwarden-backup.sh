@@ -181,7 +181,7 @@ trap 'exit 143' TERM
 chmod 0700 "${tmp_dir}"
 
 stage_dir="${tmp_dir}/stage"
-mkdir --mode=0700 --parents "${stage_dir}" "${gnupg_home}"
+mkdir --mode=0700 "${stage_dir}" "${gnupg_home}"
 
 backup_db_escaped="${stage_dir//\'/\'\'}/db.sqlite3"
 sqlite3 "${db_path}" ".timeout 10000" ".backup '${backup_db_escaped}'"
