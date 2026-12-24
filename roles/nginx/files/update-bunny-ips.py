@@ -45,7 +45,10 @@ def parse_bool(value: str, key: str) -> bool:
         return True
     if low in ("false", "0", "no"):
         return False
-    raise ValueError(f"Invalid boolean for {key}: {value!r}")
+    raise ValueError(
+        f"Invalid boolean for {key}: {value!r} "
+        "(expected one of: true, 1, yes, false, 0, no)"
+    )
 
 
 def parse_nonneg_int(value: str, key: str) -> int:
@@ -97,7 +100,10 @@ def fetch_json_list(
             with opener.open(req, timeout=timeout) as resp:
                 body = resp.read(MAX_RESPONSE_BYTES + 1)
             if len(body) > MAX_RESPONSE_BYTES:
-                raise ValueError(f"Response from {url} exceeds size limit")
+                raise ValueError(
+                    f"Response from {url} exceeds {MAX_RESPONSE_BYTES} "
+                    "byte (2 MiB) limit"
+                )
             data = json.loads(body.decode("utf-8"))
             if not isinstance(data, list) or not all(
                 isinstance(item, str) for item in data
@@ -175,7 +181,11 @@ def render_nft_ruleset(
     v4: list[ipaddress.IPv4Network], v6: list[ipaddress.IPv6Network]
 ) -> str:
     if not v4 and not v6:
-        raise ValueError("Refusing to render empty port-443 nftables ruleset")
+        raise ValueError(
+            "Refusing to render empty port-443 nftables ruleset; "
+            "configure EXTRA_CIDRS or enable FIREWALL_ALLOW_BUNNY "
+            "with a populated NGINX_BUNNY_GEO cache"
+        )
     lines = [
         "# Managed by update-bunny-ips.py.",
         "table inet nginx_edge_filter",
