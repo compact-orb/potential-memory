@@ -331,7 +331,9 @@ class TestVaultwardenRole(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_str:
             pb = Path(tmp_str) / "probe.yml"
 
-            def _run(overrides: dict[str, object]) -> int:
+            def _run(
+                overrides: dict[str, object],
+            ) -> subprocess.CompletedProcess[str]:
                 vars_map = dict(base_vars)
                 vars_map.update(overrides)
                 pb.write_text(
@@ -349,29 +351,66 @@ class TestVaultwardenRole(unittest.TestCase):
                     ),
                     encoding="utf-8",
                 )
-                res = subprocess.run(
+                return subprocess.run(
                     ["ansible-playbook", "--inventory=localhost,", str(pb)],
                     capture_output=True,
                     text=True,
                     check=False,
                     timeout=30,
                 )
-                return res.returncode
 
-            self.assertEqual(_run({}), 0)
-            self.assertNotEqual(_run({"nginx_vhost_name": "bad_name"}), 0)
-            self.assertNotEqual(_run({"nginx_subpath": "no-slash"}), 0)
-            self.assertNotEqual(_run({"nginx_subpath": "/trailing/"}), 0)
-            self.assertNotEqual(_run({"nginx_subpath": "/a/../b"}), 0)
-            self.assertNotEqual(_run({"nginx_subpath": "/bad;subpath"}), 0)
-            self.assertNotEqual(
-                _run(
-                    {
-                        "nginx_subpath": "/mcp",
-                        "nginx_upstream": "http://127.0.0.1:9000/mcp",
-                    }
-                ),
-                0,
+            self.assertEqual(_run({}).returncode, 0)
+
+            bad_name = _run({"nginx_vhost_name": "bad_name"})
+            self.assertNotEqual(bad_name.returncode, 0)
+            self.assertIn(
+                "Invalid nginx_vhost_name",
+                bad_name.stdout + bad_name.stderr,
+            )
+
+            for bad_sub, expected_msg in (
+                ("no-slash", "Invalid nginx_subpath"),
+                ("/trailing/", "Invalid nginx_subpath"),
+                ("/a/../b", "must not contain '..'"),
+                ("/bad;subpath", "Invalid nginx_subpath"),
+            ):
+                res = _run({"nginx_subpath": bad_sub})
+                out = res.stdout + res.stderr
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(expected_msg, out)
+                self.assertNotIn(bad_sub, out)
+
+            bad_combo = _run(
+                {
+                    "nginx_subpath": "/secret-mcp",
+                    "nginx_upstream": "http://127.0.0.1:9000/mcp",
+                }
+            )
+            combo_out = bad_combo.stdout + bad_combo.stderr
+            self.assertNotEqual(bad_combo.returncode, 0)
+            self.assertIn("nginx_upstream must not include a path", combo_out)
+            self.assertNotIn("/secret-mcp", combo_out)
+
+            bad_upstream = _run({"nginx_upstream": "no-scheme"})
+            up_out = bad_upstream.stdout + bad_upstream.stderr
+            self.assertNotEqual(bad_upstream.returncode, 0)
+            self.assertIn("Invalid nginx_upstream", up_out)
+            self.assertNotIn("list object has no element", up_out)
+
+            bad_names = _run({"nginx_server_names": "origin.example.com"})
+            self.assertNotEqual(bad_names.returncode, 0)
+            self.assertIn(
+                "Invalid nginx_server_names",
+                bad_names.stdout + bad_names.stderr,
+            )
+
+            bad_email = _run(
+                {"nginx_certbot_enabled": True, "nginx_certbot_email": ""}
+            )
+            self.assertNotEqual(bad_email.returncode, 0)
+            self.assertIn(
+                "Invalid nginx_certbot_email",
+                bad_email.stdout + bad_email.stderr,
             )
 
     def test_backup_systemd_units_ordering_and_hardening(self) -> None:
@@ -489,6 +528,7 @@ class TestVaultwardenRole(unittest.TestCase):
         )
         self.assertEqual(help_res.returncode, 0)
         self.assertIn("Usage: vaultwarden-backup.sh", help_res.stdout)
+        self.assertIn("Exit codes:", help_res.stdout)
 
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
@@ -823,6 +863,44 @@ class TestVaultwardenRole(unittest.TestCase):
             )
             self.assertNotEqual(bad_res.returncode, 0)
             self.assertIn("Disallowed key", bad_res.stderr)
+            self.assertIn("backup.env:1", bad_res.stderr)
+
+            (creds_dir / "backup.env").write_text(
+                "\n"
+                "# comment\n"
+                "S3_BUCKET=vw-backups\n"
+                "EVIL_KEY=1\n",
+                encoding="utf-8",
+            )
+            bad_key_res = subprocess.run(
+                [str(BACKUP_SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertNotEqual(bad_key_res.returncode, 0)
+            self.assertIn("Disallowed key", bad_key_res.stderr)
+            self.assertIn("backup.env:4", bad_key_res.stderr)
+
+            (creds_dir / "backup.env").write_text(
+                "\n"
+                "# comment\n"
+                "MISSING_EQUALS\n",
+                encoding="utf-8",
+            )
+            bad_eq_res = subprocess.run(
+                [str(BACKUP_SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertNotEqual(bad_eq_res.returncode, 0)
+            self.assertIn("missing '='", bad_eq_res.stderr)
+            self.assertIn("backup.env:3", bad_eq_res.stderr)
 
 
 if __name__ == "__main__":
