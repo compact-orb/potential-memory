@@ -31,6 +31,11 @@ Optional environment variables:
 When CREDENTIALS_DIRECTORY is set (systemd LoadCredential=), the script also
 loads ${CREDENTIALS_DIRECTORY}/backup.env using a strict KEY=VAL parser that
 allows only the documented variables above without shell expansion.
+
+Exit codes:
+  0  Backup created, encrypted, and uploaded (or --help shown)
+  1  Validation, configuration, backup, or upload error
+  2  Invalid command-line arguments
 EOF
 }
 
@@ -76,11 +81,14 @@ done
 load_env_file() {
     local env_file="${1}"
     local line key val
+    local lineno=0
     while IFS= read -r line || [[ -n "${line}" ]]; do
+        lineno=$(( lineno + 1 ))
         line="${line%$'\r'}"
         [[ "${line}" =~ ^[[:space:]]*(#.*)?$ ]] && continue
         if [[ "${line}" != *=* ]]; then
-            echo "ERROR: Invalid line in backup.env (missing '=')" >&2
+            echo "ERROR: Invalid line in backup.env:${lineno}" \
+                "(missing '=')" >&2
             exit 1
         fi
         key="${line%%=*}"
@@ -91,7 +99,8 @@ BACKUP_ENCRYPTION_KEY|S3_ENDPOINT|S3_REGION|S3_PROVIDER|\
 S3_PREFIX|BACKUP_RETENTION_DAYS|VAULTWARDEN_DATA_DIR)
                 ;;
             *)
-                echo "ERROR: Disallowed key in backup.env: ${key}" >&2
+                echo "ERROR: Disallowed key in backup.env:${lineno}:" \
+                    "${key}" >&2
                 exit 1
                 ;;
         esac

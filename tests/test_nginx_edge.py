@@ -17,6 +17,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 NGINX_FILES = REPO_ROOT / "roles" / "nginx" / "files"
 SCRIPT_PATH = NGINX_FILES / "update-bunny-ips.py"
+RELOAD_SCRIPT_PATH = NGINX_FILES / "reload-nginx.sh"
 
 
 def _load_module():
@@ -91,8 +92,123 @@ class TestUpdateBunnyIps(unittest.TestCase):
         self.assertIn("elements = { 2001:db8::/32 }", only_v6)
         self.assertEqual(only_v6.count("elements = {"), 1)
 
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(
+            ValueError,
+            "EXTRA_CIDRS.*FIREWALL_ALLOW_BUNNY.*NGINX_BUNNY_GEO",
+        ):
             mod.render_nft_ruleset([], [])
+
+    def test_parse_bool_and_fetch_size_limit_diagnostics(self) -> None:
+        mod = _load_module()
+        with self.assertRaises(ValueError) as ctx:
+            mod.parse_bool("maybe", "BUNNY_ENABLED")
+        msg = str(ctx.exception)
+        for token in ("true", "1", "yes", "false", "0", "no"):
+            self.assertIn(token, msg)
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, size: int = -1) -> bytes:
+                return b"x" * size
+
+        class _FakeOpener:
+            def open(self, _req, timeout: int = 30):
+                return _FakeResp()
+
+        with mock.patch.object(
+            mod.urllib.request, "build_opener", return_value=_FakeOpener()
+        ):
+            with self.assertRaises(ValueError) as size_ctx:
+                mod.fetch_json_list("https://api.bunny.net/oversized")
+        size_msg = str(size_ctx.exception)
+        self.assertIn(str(mod.MAX_RESPONSE_BYTES), size_msg)
+        self.assertIn("2 MiB", size_msg)
+
+    def test_reload_nginx_help_and_argument_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            for tool in ("systemctl", "nginx"):
+                stub = bin_dir / tool
+                stub.write_text(
+                    "#!/usr/bin/env bash\nexit 99\n", encoding="utf-8"
+                )
+                stub.chmod(0o755)
+            env = {
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"
+            }
+
+            for flag in ("--help", "-h"):
+                res = subprocess.run(
+                    [str(RELOAD_SCRIPT_PATH), flag],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertIn("Usage: reload-nginx.sh", res.stdout)
+                self.assertIn("Options:", res.stdout)
+                self.assertIn("Exit codes:", res.stdout)
+
+            bad = subprocess.run(
+                [str(RELOAD_SCRIPT_PATH), "--bogus"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn("Unknown argument", bad.stderr)
+
+            extra = subprocess.run(
+                [str(RELOAD_SCRIPT_PATH), "--help", "extra"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(extra.returncode, 2)
+            self.assertIn("Unexpected argument", extra.stderr)
+
+            log_path = tmp / "calls.log"
+            for tool in ("systemctl", "nginx"):
+                stub = bin_dir / tool
+                stub.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f'printf "{tool} %s\\n" "$*" >> "$MOCK_LOG"\n'
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                stub.chmod(0o755)
+            env["MOCK_LOG"] = str(log_path)
+            ok = subprocess.run(
+                [str(RELOAD_SCRIPT_PATH)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(ok.returncode, 0, msg=ok.stderr)
+            calls = log_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                calls,
+                [
+                    "systemctl is-active --quiet nginx.service",
+                    "nginx -t",
+                    "systemctl reload nginx.service",
+                ],
+            )
 
     def test_main_updates_nginx_and_nft_and_collapses_cidrs(self) -> None:
         mod = _load_module()

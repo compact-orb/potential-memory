@@ -2,55 +2,136 @@
 - name: Validate NGINX vhost parameters
   ansible.builtin.assert:
     that:
-      - nginx_vhost_name is match('^[a-z0-9][a-z0-9-]*\\Z')
-      - >-
-        nginx_cert_domain is
-        match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\\Z')
-      - nginx_server_names is sequence
-      - nginx_server_names is not string
-      - nginx_server_names | length > 0
-      - >-
-        nginx_server_names
-        | select('match', '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\\Z')
-        | list | length == (nginx_server_names | length)
-      - nginx_certbot_webroot is match('^/[A-Za-z0-9._/-]+\\Z')
-      - "'..' not in nginx_certbot_webroot.split('/')"
-      - nginx_client_max_body_size is match('^[0-9]+[kKmMgG]?\\Z')
-      - nginx_trusted_proxies is sequence
-      - nginx_trusted_proxies is not string
-      - >-
-        nginx_trusted_proxies
-        | select('match', '^[0-9A-Fa-f:.]+(/[0-9]{1,3})?\\Z')
-        | list | length == (nginx_trusted_proxies | length)
-      - nginx_real_ip_header is match('^[A-Za-z0-9-]+\\Z')
-      - >-
-        (nginx_proxy_read_timeout | default('') | string | length == 0)
-        or (nginx_proxy_read_timeout | string is match('^[0-9]+[smhd]?\\Z'))
-      - nginx_extra_location_config is sequence
-      - nginx_extra_location_config is not string
-      - >-
-        nginx_upstream is
-        match('^https?://[A-Za-z0-9\\[\\]][A-Za-z0-9._:/\\[\\]-]*\\Z')
-      - nginx_upstream_keepalive | string is match('^[0-9]+\\Z')
-      - >-
-        (nginx_subpath | length == 0)
-        or (nginx_subpath is
-            match('^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*\\Z'))
-      - "'..' not in nginx_subpath.split('/')"
-      - >-
-        (nginx_subpath | length == 0)
-        or ('/' not in nginx_upstream.split('://', 1)[1])
-      - >-
-        (not (nginx_certbot_enabled | bool))
-        or ((nginx_certbot_email | default('') | length > 0)
-            and (nginx_certbot_email is match('^[^-\\s][^\\s]*\\Z')))
-    fail_msg: >-
-      Invalid NGINX vhost parameters for {{ nginx_vhost_name | default('') }}.
-      Check nginx_vhost_name, nginx_cert_domain, nginx_server_names,
-      nginx_certbot_webroot, nginx_client_max_body_size, nginx_trusted_proxies,
-      nginx_real_ip_header, nginx_proxy_read_timeout,
-      nginx_extra_location_config, nginx_upstream, nginx_upstream_keepalive,
-      nginx_subpath, and nginx_certbot_email.
+      - item.ok | bool
+    fail_msg: "{{ item.fail_msg }}"
+  loop:
+    - name: nginx_vhost_name
+      ok: >-
+        {{ nginx_vhost_name is string
+           and (nginx_vhost_name is match('^[a-z0-9][a-z0-9-]*\Z')) }}
+      fail_msg: >-
+        Invalid nginx_vhost_name: must match ^[a-z0-9][a-z0-9-]*$.
+    - name: nginx_cert_domain
+      ok: >-
+        {{ nginx_cert_domain is string
+           and (nginx_cert_domain is match(
+             '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z'
+           )) }}
+      fail_msg: >-
+        Invalid nginx_cert_domain: must be a valid hostname.
+    - name: nginx_server_names
+      ok: >-
+        {{ nginx_server_names is sequence
+           and nginx_server_names is not string
+           and (nginx_server_names | length > 0)
+           and (nginx_server_names
+                | select('string')
+                | select(
+                  'match',
+                  '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z'
+                )
+                | list | length == (nginx_server_names | length)) }}
+      fail_msg: >-
+        Invalid nginx_server_names: must be a non-empty list of valid
+        hostnames.
+    - name: nginx_certbot_webroot
+      ok: >-
+        {{ nginx_certbot_webroot is string
+           and (nginx_certbot_webroot is match('^/[A-Za-z0-9._/-]+\Z'))
+           and ('..' not in nginx_certbot_webroot.split('/')) }}
+      fail_msg: >-
+        Invalid nginx_certbot_webroot: must be an absolute path
+        ([A-Za-z0-9._/-]+) without '..' segments.
+    - name: nginx_client_max_body_size
+      ok: >-
+        {{ nginx_client_max_body_size is string
+           and (nginx_client_max_body_size is
+                match('^[0-9]+[kKmMgG]?\Z')) }}
+      fail_msg: >-
+        Invalid nginx_client_max_body_size: must match ^[0-9]+[kKmMgG]?$.
+    - name: nginx_trusted_proxies
+      ok: >-
+        {{ nginx_trusted_proxies is sequence
+           and nginx_trusted_proxies is not string
+           and (nginx_trusted_proxies
+                | select('string')
+                | select('match', '^[0-9A-Fa-f:.]+(/[0-9]{1,3})?\Z')
+                | list | length == (nginx_trusted_proxies | length)) }}
+      fail_msg: >-
+        Invalid nginx_trusted_proxies: must be a list of IP addresses or
+        CIDR ranges.
+    - name: nginx_real_ip_header
+      ok: >-
+        {{ nginx_real_ip_header is string
+           and (nginx_real_ip_header is match('^[A-Za-z0-9-]+\Z')) }}
+      fail_msg: >-
+        Invalid nginx_real_ip_header: must match ^[A-Za-z0-9-]+$.
+    - name: nginx_proxy_read_timeout
+      ok: >-
+        {{ (nginx_proxy_read_timeout | default('') | string | length == 0)
+           or (nginx_proxy_read_timeout | string is
+               match('^[0-9]+[smhd]?\Z')) }}
+      fail_msg: >-
+        Invalid nginx_proxy_read_timeout: must be empty or match
+        ^[0-9]+[smhd]?$.
+    - name: nginx_extra_location_config
+      ok: >-
+        {{ nginx_extra_location_config is sequence
+           and nginx_extra_location_config is not string }}
+      fail_msg: >-
+        Invalid nginx_extra_location_config: must be a list of NGINX
+        directives.
+    - name: nginx_upstream
+      ok: >-
+        {{ nginx_upstream is string
+           and (nginx_upstream is match(
+             '^https?://[A-Za-z0-9\[\]][A-Za-z0-9._:/\[\]-]*\Z'
+           )) }}
+      fail_msg: >-
+        Invalid nginx_upstream: must be an http:// or https:// URL without
+        whitespace or invalid characters.
+    - name: nginx_upstream_keepalive
+      ok: >-
+        {{ nginx_upstream_keepalive | string is match('^[0-9]+\Z') }}
+      fail_msg: >-
+        Invalid nginx_upstream_keepalive: must be a non-negative integer.
+    - name: nginx_subpath
+      ok: >-
+        {{ nginx_subpath is string
+           and ((nginx_subpath | length == 0)
+                or (nginx_subpath is match(
+                  '^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*\Z'
+                ))) }}
+      fail_msg: >-
+        Invalid nginx_subpath: must be empty or a slash-prefixed path
+        without a trailing slash.
+    - name: nginx_subpath_traversal
+      ok: >-
+        {{ nginx_subpath is string
+           and ('..' not in nginx_subpath.split('/')) }}
+      fail_msg: >-
+        Invalid nginx_subpath: must not contain '..' path segments.
+    - name: nginx_subpath_upstream_path
+      ok: >-
+        {{ (nginx_subpath is string and (nginx_subpath | length == 0))
+           or (nginx_upstream is string
+               and ('://' in nginx_upstream)
+               and ('/' not in nginx_upstream.split('://', 1)[1])) }}
+      fail_msg: >-
+        Invalid nginx_upstream with nginx_subpath: nginx_upstream must not
+        include a path or trailing slash when nginx_subpath is set.
+    - name: nginx_certbot_email
+      ok: >-
+        {{ (not (nginx_certbot_enabled | bool))
+           or ((nginx_certbot_email | default('') is string)
+               and (nginx_certbot_email | default('') | length > 0)
+               and (nginx_certbot_email | default('') is
+                    match('^[^-\s][^\s]*\Z'))) }}
+      fail_msg: >-
+        Invalid nginx_certbot_email: required when nginx_certbot_enabled is
+        true, must contain no whitespace, and must not start with '-'.
+  loop_control:
+    label: "{{ item.name }}"
 
 - name: Check existing TLS certificate for {{ nginx_cert_domain }}
   ansible.builtin.stat:
