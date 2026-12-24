@@ -1,0 +1,154 @@
+---
+- name: Validate Vaultwarden configuration variables
+  ansible.builtin.assert:
+    that:
+      - vaultwarden_domain is match('^https://[^\\s]+\\Z')
+      - >-
+        (vaultwarden_domain
+         | regex_replace('^https://([^/:]+).*$', '\\1'))
+        is match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\\Z')
+      - >-
+        vaultwarden_origin_domain is
+        match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\\Z')
+      - >-
+        (vaultwarden_subpath | length == 0)
+        or ((vaultwarden_domain.rstrip('/')
+             | regex_replace('^https://[^/]+', ''))
+            == vaultwarden_subpath)
+      - >-
+        (not (vaultwarden_certbot_enabled | bool))
+        or ((vaultwarden_certbot_email | length > 0)
+            and (vaultwarden_certbot_email is match('^[^-\\s][^\\s]*\\Z')))
+      - vaultwarden_extra_env is mapping
+      - >-
+        (vaultwarden_extra_env.keys() | list
+         | select('match', '^[A-Z_][A-Z0-9_]*\\Z') | list | length)
+        == (vaultwarden_extra_env | length)
+      - >-
+        (vaultwarden_extra_env.values() | list | map('string')
+         | reject('search', '[\\r\\n]') | list | length)
+        == (vaultwarden_extra_env | length)
+    fail_msg: >-
+      Set vaultwarden_domain (https://<host>[:port][/path]),
+      vaultwarden_origin_domain (hostname), matching vaultwarden_subpath,
+      valid vaultwarden_extra_env (uppercase keys, single-line values),
+      and vaultwarden_certbot_email when Certbot is enabled.
+    quiet: true
+
+# Vaultwarden service configuration (secrets stay out of git)
+
+- name: Create /etc/vaultwarden directory
+  ansible.builtin.file:
+    path: /etc/vaultwarden
+    state: directory
+    owner: root
+    group: vaultwarden
+    mode: '0750'
+
+- name: Create vaultwarden.service drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/vaultwarden.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Render /etc/vaultwarden/vaultwarden.conf
+  ansible.builtin.template:
+    src: vaultwarden.conf.j2
+    dest: /etc/vaultwarden/vaultwarden.conf
+    owner: root
+    group: vaultwarden
+    mode: '0640'
+  notify: Restart vaultwarden
+
+- name: Install vaultwarden secrets EnvironmentFile drop-in
+  ansible.builtin.copy:
+    src: 10-secrets.conf
+    dest: /etc/systemd/system/vaultwarden.service.d/10-secrets.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd manager
+    - Restart vaultwarden
+
+- name: Flush handlers before starting vaultwarden.service
+  ansible.builtin.meta: flush_handlers
+  when: systemd_is_booted
+
+- name: Enable and start vaultwarden.service
+  ansible.builtin.systemd_service:
+    name: vaultwarden.service
+    enabled: true
+    state: "{{ 'started' if systemd_is_booted else omit }}"
+
+# NGINX reverse proxy and Certbot origin TLS (shared nginx role)
+
+- name: Derive public hostname from vaultwarden_domain
+  ansible.builtin.set_fact:
+    _vaultwarden_public_host: >-
+      {{ vaultwarden_domain | regex_replace('^https://([^/:]+).*$', '\1') }}
+
+- name: Configure shared NGINX and Certbot base
+  ansible.builtin.include_role:
+    name: nginx
+    tasks_from: base.yml
+  vars:
+    nginx_certbot_enabled: "{{ vaultwarden_certbot_enabled }}"
+    nginx_certbot_webroot: "{{ vaultwarden_certbot_webroot }}"
+
+- name: Configure Vaultwarden NGINX virtual host
+  ansible.builtin.include_role:
+    name: nginx
+    tasks_from: vhost.yml
+  vars:
+    nginx_vhost_name: vaultwarden
+    nginx_cert_domain: "{{ vaultwarden_origin_domain }}"
+    nginx_server_names: >-
+      {{ [vaultwarden_origin_domain, _vaultwarden_public_host] | unique }}
+    nginx_upstream: >-
+      http://{{ vaultwarden_rocket_address }}:{{ vaultwarden_rocket_port }}
+    nginx_certbot_enabled: "{{ vaultwarden_certbot_enabled }}"
+    nginx_certbot_email: "{{ vaultwarden_certbot_email }}"
+    nginx_certbot_webroot: "{{ vaultwarden_certbot_webroot }}"
+    nginx_client_max_body_size: "{{ vaultwarden_client_max_body_size }}"
+    nginx_proxy_request_buffering: "{{ vaultwarden_proxy_request_buffering }}"
+    nginx_subpath: "{{ vaultwarden_subpath }}"
+    nginx_allow_edge_only: "{{ vaultwarden_allow_edge_only }}"
+    nginx_trusted_proxies: "{{ vaultwarden_trusted_proxies }}"
+    nginx_real_ip_header: "{{ vaultwarden_real_ip_header }}"
+
+# Automated encrypted S3 SQLite backups
+
+- name: Install vaultwarden-backup.sh
+  ansible.builtin.copy:
+    src: vaultwarden-backup.sh
+    dest: /usr/local/sbin/vaultwarden-backup.sh
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install vaultwarden backup systemd units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - vaultwarden-backup.service
+    - vaultwarden-backup.timer
+  notify: Reload systemd manager
+
+- name: Flush handlers before configuring vaultwarden-backup.timer
+  ansible.builtin.meta: flush_handlers
+  when: systemd_is_booted
+
+- name: Configure vaultwarden-backup.timer state
+  ansible.builtin.systemd_service:
+    name: vaultwarden-backup.timer
+    enabled: "{{ vaultwarden_backup_enabled | bool }}"
+    state: >-
+      {{ ('started' if (vaultwarden_backup_enabled | bool) else 'stopped')
+         if systemd_is_booted else omit }}

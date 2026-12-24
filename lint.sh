@@ -85,11 +85,12 @@ check_python_tests() {
     while IFS= read -r -d '' candidate; do
         py_files+=("${candidate}")
     done < <(
-        find "${py_dirs[@]}" -type f -name '*.py' -print0 |
+        find "${py_dirs[@]}" roles -type f -name '*.py' -print0 |
             LC_ALL=C sort --zero-terminated
     )
     if [[ ${#py_files[@]} -eq 0 ]]; then
-        echo "ERROR: No Python files found under scripts/ or tests/" >&2
+        echo "ERROR: No Python files found under scripts/, tests/, or roles/" \
+            >&2
         exit 1
     fi
     local tmp_cache rc=0
@@ -199,7 +200,10 @@ check_systemd_units() {
     allowed_re='^[^:]+: Command ('
     allowed_re+='/usr/local/bin/ansible-pull-check\.sh|'
     allowed_re+='/usr/local/sbin/verified-ansible-pull|'
-    allowed_re+='/usr/local/bin/update-bootloader\.sh'
+    allowed_re+='/usr/local/bin/update-bootloader\.sh|'
+    allowed_re+='/usr/local/sbin/vaultwarden-backup\.sh|'
+    allowed_re+='/usr/local/sbin/update-bunny-ips\.py|'
+    allowed_re+='/usr/bin/nft'
     allowed_re+=') is not executable: No such file or directory$'
     while IFS= read -r line; do
         [[ -z "${line}" ]] && continue

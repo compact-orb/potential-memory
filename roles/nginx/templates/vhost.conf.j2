@@ -1,0 +1,125 @@
+# Managed by Ansible (potential-memory roles/nginx).
+{% set _upstream_name = nginx_vhost_name | replace('-', '_') | replace('.', '_') ~ '_backend' %}
+{% set _upstream_scheme = nginx_upstream.split('://', 1)[0] %}
+{% set _upstream_rest = nginx_upstream.split('://', 1)[1] %}
+{% set _upstream_hostport = _upstream_rest.split('/', 1)[0] %}
+{% set _upstream_path = ('/' ~ _upstream_rest.split('/', 1)[1]) if '/' in _upstream_rest else '' %}
+{% if _upstream_scheme == 'https' and ':' not in _upstream_hostport.split(']')[-1] %}
+{% set _upstream_server = _upstream_hostport ~ ':443' %}
+{% else %}
+{% set _upstream_server = _upstream_hostport %}
+{% endif %}
+{% set _upstream_base = (_upstream_scheme ~ '://' ~ _upstream_name) if (nginx_upstream_keepalive | int > 0) else (_upstream_scheme ~ '://' ~ _upstream_hostport) %}
+{% if nginx_subpath | length > 0 %}
+{% set _location_match = '^~ ' ~ nginx_subpath ~ '/' %}
+{% set _proxy_pass_target = _upstream_base %}
+{% else %}
+{% set _location_match = '/' %}
+{% set _proxy_pass_target = _upstream_base ~ _upstream_path %}
+{% endif %}
+{% set _use_bunny_realip = (nginx_allow_edge_only | bool) and ((nginx_bunny_cdn_enabled | bool) or ((nginx_firewall_enabled | bool) and (nginx_firewall_allow_bunny | bool))) %}
+{% if (_nginx_tls_ready | bool) and (nginx_upstream_keepalive | int > 0) %}
+upstream {{ _upstream_name }} {
+    server {{ _upstream_server }};
+    keepalive {{ nginx_upstream_keepalive | int }};
+}
+
+{% endif %}
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ nginx_server_names | unique | join(' ') }};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root {{ nginx_certbot_webroot }};
+        default_type text/plain;
+    }
+
+    location / {
+{% if _nginx_tls_ready | bool %}
+        return 301 https://$host$request_uri;
+{% else %}
+        return 404;
+{% endif %}
+    }
+}
+{% if _nginx_tls_ready | bool %}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name {{ nginx_server_names | unique | join(' ') }};
+
+    ssl_certificate /etc/letsencrypt/live/{{ nginx_cert_domain }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ nginx_cert_domain }}/privkey.pem;
+
+    client_max_body_size {{ nginx_client_max_body_size }};
+{% if nginx_allow_edge_only | bool %}
+
+    if ($nginx_edge_allowed = 0) {
+        return 444;
+    }
+{% endif %}
+{% if _use_bunny_realip or (nginx_trusted_proxies | length > 0) %}
+
+{% if _use_bunny_realip %}
+    include /etc/nginx/bunny-realip.conf;
+{% endif %}
+{% for cidr in nginx_trusted_proxies %}
+    set_real_ip_from {{ cidr }};
+{% endfor %}
+    real_ip_header {{ nginx_real_ip_header }};
+{% if (nginx_real_ip_header | lower) == 'x-forwarded-for' %}
+    real_ip_recursive on;
+{% endif %}
+{% endif %}
+{% if nginx_subpath | length > 0 %}
+
+    location / {
+        return 444;
+    }
+
+    location = {{ nginx_subpath }} {
+        return 301 https://$host{{ nginx_subpath }}/;
+    }
+{% endif %}
+
+    location {{ _location_match }} {
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        proxy_pass {{ _proxy_pass_target }};
+{% if _upstream_scheme == 'https' %}
+        proxy_ssl_verify on;
+        proxy_ssl_server_name on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+{% endif %}
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+{% if nginx_subpath | length > 0 %}
+        proxy_set_header X-Forwarded-Prefix {{ nginx_subpath }};
+{% endif %}
+{% if not (nginx_proxy_request_buffering | bool) %}
+        proxy_request_buffering off;
+{% endif %}
+{% if not (nginx_proxy_buffering | bool) %}
+        gzip off;
+        proxy_buffering off;
+{% endif %}
+{% if nginx_proxy_read_timeout | default('') | string | length > 0 %}
+        proxy_read_timeout {{ nginx_proxy_read_timeout }};
+        proxy_send_timeout {{ nginx_proxy_read_timeout }};
+{% elif not (nginx_proxy_buffering | bool) %}
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+{% endif %}
+{% for line in nginx_extra_location_config %}
+        {{ line }}
+{% endfor %}
+    }
+}
+{% endif %}

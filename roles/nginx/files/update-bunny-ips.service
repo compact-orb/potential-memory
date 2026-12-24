@@ -1,0 +1,30 @@
+[Unit]
+After=network-online.target
+ConditionPathExists=/etc/nginx/edge-firewall.conf
+Description=Update Bunny CDN IP allowlists for NGINX and nftables
+Wants=network-online.target
+
+[Service]
+CapabilityBoundingSet=CAP_NET_ADMIN
+ExecStart=/usr/local/sbin/update-bunny-ips.py --config /etc/nginx/edge-firewall.conf
+LockPersonality=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ReadWritePaths=/etc/nginx /etc/nftables.d -/run/nginx -/var/log/nginx
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+TimeoutStartSec=5m
+Type=oneshot

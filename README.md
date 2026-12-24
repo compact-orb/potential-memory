@@ -2,7 +2,8 @@
 
 Local Ansible playbook (`local.yml`) for configuring Gentoo Linux hosts with
 verified `ansible-pull`, bootloader updates, NetworkManager, Portage
-repositories, host hardening, AppArmor, zram, logind, ntsync, and Sunshine.
+repositories, host hardening, AppArmor, zram, logind, ntsync, Sunshine, and
+opt-in Vaultwarden (with shared NGINX/Certbot helpers and encrypted S3 backups).
 
 > **Security Warning:** `roles/security/defaults/main.yml` hardcodes a personal
 > SSH public key in `sudo_ssh_authorized_keys`. The `security` role writes this
@@ -89,6 +90,11 @@ Ensure the target Gentoo host satisfies these prerequisites before running
     (`net-misc/openssh`)**: `roles/network/tasks/main.yml` enables
     `NetworkManager-wait-online.service` and enables/starts
     `NetworkManager.service` and `sshd.service`.
+11. **Vaultwarden, NGINX, Certbot, and backup tools (only when
+    `vaultwarden_enabled: true`)**: `app-admin/vaultwarden`,
+    `www-servers/nginx`, `app-crypt/certbot` (`certbot.timer`),
+    `net-firewall/nftables` (when `nginx_firewall_enabled: true`), `sqlite3`,
+    `tar`, `gpg`/`gpgconf`, and `net-misc/rclone`.
 
 ## Usage
 
@@ -169,7 +175,7 @@ sudo ansible-playbook local.yml --check --diff \
 
 ## Roles
 
-`local.yml` applies ten roles in the following order:
+`local.yml` applies eleven roles in the following order:
 
 1. **`ansible_pull`**: Installs `/etc/ansible/repo.asc`,
    `/etc/ansible/github.asc`, `/usr/local/bin/ansible-pull-check.sh`, and
@@ -224,12 +230,149 @@ sudo ansible-playbook local.yml --check --diff \
     `/etc/systemd/user/app-dev.lizardbyte.app.Sunshine.service.d/10-boot.conf`
     so the Sunshine user unit starts under `default.target` instead of waiting
     for `graphical-session.target`.
+11. **`vaultwarden`**: Opt-in (`vaultwarden_enabled: false` by default). When
+    enabled in `/etc/ansible/local-vars.yml`, renders
+    `/etc/vaultwarden/vaultwarden.conf`, installs a `10-secrets.conf` drop-in
+    reading optional `/etc/vaultwarden/secrets.env` (`root:root`, `0600`),
+    delegates reverse-proxy and Certbot TLS setup to the shared `nginx` helper
+    role (`roles/nginx/{tasks/base.yml,tasks/vhost.yml}` with catch-all
+    `default_server` rejection and per-service `/etc/nginx/conf.d/*.conf`
+    vhosts so future services like `mail-mcp` share NGINX cleanly), and
+    installs daily encrypted SQLite-to-S3 backups via
+    `vaultwarden-backup.timer` (configured via `/etc/vaultwarden/backup.env`,
+    `root:root`, `0600`).
+
+### Shared `nginx` Helper Role
+
+Services such as `vaultwarden` and future additions like `mail-mcp` share
+`roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
+
+- `tasks_from: base.yml` installs `/etc/nginx/nginx.conf` (with catch-all
+  `default_server` rejection: HTTP `444` and HTTPS `ssl_reject_handshake on`,
+  plus `geo $realip_remote_addr $nginx_edge_allowed`), `reload-nginx.sh`,
+  `nginx.service`, `certbot.timer`, and optional Bunny CDN IP sync
+  (`update-bunny-ips.timer`) and `nftables` port-443 firewall
+  (`nginx-edge-firewall.service`).
+- `tasks_from: vhost.yml` validates inputs, bootstraps an HTTP-only ACME
+  webroot vhost to issue a Certbot cert when `fullchain.pem`/`privkey.pem` are
+  missing, and renders `/etc/nginx/conf.d/<nginx_vhost_name>.conf`.
+- Required variables for `vhost.yml`: `nginx_vhost_name`, `nginx_cert_domain`,
+  `nginx_server_names`, `nginx_upstream`, and `nginx_certbot_email` (when
+  `nginx_certbot_enabled: true`).
+- Key optional variables (defaults in `roles/nginx/defaults/main.yml`):
+  `nginx_proxy_buffering` (default `true`; set `false` for SSE services like
+  `mail-mcp`, which also sets `gzip off;` and raises
+  `proxy_read_timeout`/`proxy_send_timeout` to `3600s`),
+  `nginx_proxy_request_buffering` (default `true`; set `false` for
+  large/streaming uploads), `nginx_proxy_read_timeout`,
+  `nginx_client_max_body_size`, `nginx_trusted_proxies`,
+  `nginx_real_ip_header`, `nginx_upstream_keepalive`, `nginx_subpath`
+  (optional end-to-end subpath like `"/vault"`, no trailing slash; drops
+  non-matching HTTPS requests with `444`, enables `no_log` on vhost template
+  tasks, and requires `nginx_upstream` to have no path or trailing slash),
+  `nginx_bunny_cdn_enabled` (auto-syncs Bunny CDN IPv4/IPv6 edge lists every
+  6 hours), `nginx_firewall_enabled` (manages `table inet nginx_edge_filter`
+  restricting TCP/443 before TLS), `nginx_firewall_allow_bunny` (default
+  `true`; when `nginx_firewall_enabled` is `true`, also enables
+  `update-bunny-ips.timer` and allows Bunny CDN IPs unless explicitly set to
+  `false`), `nginx_firewall_extra_cidrs` (extra IPs/CIDRs allowed in both
+  `nftables` and NGINX `$nginx_edge_allowed`), `nginx_allow_edge_only`
+  (per-vhost `444` unless `$nginx_edge_allowed` is `1`, and enables
+  `/etc/nginx/bunny-realip.conf`), and `nginx_extra_location_config`.
+  Set `nginx_bunny_cdn_enabled` and `nginx_firewall_*` host-wide in
+  `/etc/ansible/local-vars.yml` (do not override them inside individual
+  roles' `include_role` calls to `base.yml`).
+
+### Opt-in Vaultwarden Configuration (No Secrets in Git)
+
+Add non-secret settings to `/etc/ansible/local-vars.yml` on the Vaultwarden
+host:
+
+```yaml
+vaultwarden_enabled: true
+vaultwarden_domain: "https://vault.example.com"
+vaultwarden_origin_domain: "origin.example.com"
+vaultwarden_certbot_email: "admin@example.com"
+# Optional for non-Bunny reverse proxies (or without allow_edge_only):
+vaultwarden_trusted_proxies:
+  - "1.2.3.0/24"
+vaultwarden_real_ip_header: "X-Forwarded-For"
+```
+
+- **`vaultwarden_domain` vs `vaultwarden_origin_domain`:** `vaultwarden_domain`
+  is the public URL clients use; `vaultwarden_origin_domain` must resolve
+  directly (unproxied) to this host so Certbot HTTP-01 webroot validation can
+  issue and renew its TLS cert (the cert only covers
+  `vaultwarden_origin_domain`, so point your CDN's origin TLS verification at
+  it). Both hostnames are added to `server_name`. When using Bunny CDN or
+  another external proxy, leave port `80` reachable for HTTP-01 challenges and
+  restrict port `443` in your firewall/security group to the proxy's egress IPs
+  so direct clients cannot bypass CDN controls by sending `Host: <public-host>`
+  to the origin SNI.
+- **Subpath (optional, end-to-end):** Set `vaultwarden_subpath` (e.g.
+  `"/vault"`, no trailing slash) matching `vaultwarden_domain`. NGINX
+  redirects `= /vault` to `/vault/`, forwards `/vault/` verbatim, and drops
+  requests outside it with `444`. Test mobile/desktop clients after enabling,
+  since official Bitwarden mobile apps have historically had quirks with
+  subpaths.
+- **Bunny CDN & `nftables` edge allowlist (optional):** Set
+  `nginx_bunny_cdn_enabled: true`, `nginx_firewall_enabled: true`, and
+  `vaultwarden_allow_edge_only: true` in `/etc/ansible/local-vars.yml` (add
+  your own IP/CIDRs to `nginx_firewall_extra_cidrs` for direct testing).
+  `update-bunny-ips.timer` refreshes Bunny IPv4/IPv6 lists into NGINX (`geo
+  $realip_remote_addr` + `bunny-realip.conf`) and `table inet
+  nginx_edge_filter` (TCP/443 only; port `80` stays open for HTTP-01).
+  `/etc/nginx/bunny-realip.conf` is only included on vhosts with
+  `*_allow_edge_only: true`, so `vaultwarden_trusted_proxies` is only needed
+  for non-Bunny proxies or vhosts without `allow_edge_only`.
+- **Separate Web Vault (`USE="-web"`):** `vaultwarden_web_vault_enabled`
+  defaults to `false`, so serve the Web Vault separately (e.g. Bunny Storage
+  behind Bunny CDN).
+- **Operator-managed secret files (`root:root`, `0600`):**
+  - `/etc/vaultwarden/secrets.env`: Vaultwarden secrets (for example
+    `ADMIN_TOKEN=...`, `PUSH_INSTALLATION_ID=...`, `PUSH_INSTALLATION_KEY=...`).
+    Loaded via `EnvironmentFile=-/etc/vaultwarden/secrets.env`; missing files
+    are ignored silently, and manual edits require
+    `systemctl restart vaultwarden.service`.
+  - `/etc/vaultwarden/backup.env`: Backup credentials (`S3_BUCKET`,
+    `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `BACKUP_ENCRYPTION_KEY`, plus
+    optional `S3_ENDPOINT` (empty for AWS S3), `S3_REGION=auto`,
+    `S3_PROVIDER=Other`, `S3_PREFIX=vaultwarden`, `BACKUP_RETENTION_DAYS=30`,
+    and `VAULTWARDEN_DATA_DIR=/var/lib/vaultwarden`).
+    `vaultwarden-backup.service` runs as `User=vaultwarden` and receives
+    `backup.env` via `LoadCredential=` (parsed strictly as `KEY=VAL` with no
+    shell expansion, no `export`, and no spaces around `=`). Test manually with
+    `sudo systemctl start vaultwarden-backup.service`; the unit skips silently
+    via `ConditionPathExists` when `backup.env` is absent.
+
+### Restoring from an Encrypted Backup
+
+Download the archive from
+`<S3_BUCKET>/<S3_PREFIX>/vaultwarden-<timestamp>.tar.gz.gpg` and use
+`BACKUP_ENCRYPTION_KEY` from `backup.env` as the GPG passphrase. Decrypt inside
+a `0700` temp dir (`umask 077`) so `gpg` verifies the integrity check (MDC)
+before extracting into `/var/lib/vaultwarden`:
+
+```bash
+umask 077
+sudo systemctl stop vaultwarden-backup.timer vaultwarden.service
+restore_dir="$(mktemp -d)"
+gpg --decrypt --output "${restore_dir}/vw-restore.tar.gz" \
+  vaultwarden-<timestamp>.tar.gz.gpg
+sudo tar --extract --gzip --file="${restore_dir}/vw-restore.tar.gz" \
+  --directory=/var/lib/vaultwarden
+rm -rf "${restore_dir}"
+sudo rm -f /var/lib/vaultwarden/db.sqlite3-wal \
+  /var/lib/vaultwarden/db.sqlite3-shm
+sudo chown -R vaultwarden:vaultwarden /var/lib/vaultwarden
+sudo systemctl start vaultwarden.service vaultwarden-backup.timer
+```
 
 ## Validation
 
 Local validation uses the same packages installed by `.github/workflows/ci.yml`:
-`ansible-core`, `ansible-lint`, `python3-jinja2`, `python3-yaml`, `shellcheck`,
-`systemd` (for `systemd-analyze`), and `yamllint`.
+`ansible-core`, `ansible-lint`, `gnupg`, `python3-jinja2`, `python3-yaml`,
+`shellcheck`, `sqlite3`, `systemd` (for `systemd-analyze`), and `yamllint`.
 
 Run all lint checks and unit tests together:
 

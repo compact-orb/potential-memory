@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Sync Bunny CDN edge IPs and extra CIDRs into NGINX and nftables."""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+DEFAULT_CONFIG = Path("/etc/nginx/edge-firewall.conf")
+DEFAULT_V4_URL = "https://api.bunny.net/system/edgeserverlist"
+DEFAULT_V6_URL = "https://api.bunny.net/system/edgeserverlist/IPv6"
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+ALLOWED_KEYS = frozenset(
+    {
+        "BUNNY_ENABLED",
+        "FIREWALL_ENABLED",
+        "FIREWALL_ALLOW_BUNNY",
+        "EXTRA_CIDRS",
+        "BUNNY_IPV4_URL",
+        "BUNNY_IPV6_URL",
+        "MIN_IPV4_COUNT",
+        "MIN_IPV6_COUNT",
+        "NGINX_BUNNY_GEO",
+        "NGINX_BUNNY_REALIP",
+        "NFT_RULESET",
+    }
+)
+
+
+def parse_bool(value: str, key: str) -> bool:
+    low = value.strip().lower()
+    if low in ("true", "1", "yes"):
+        return True
+    if low in ("false", "0", "no"):
+        return False
+    raise ValueError(f"Invalid boolean for {key}: {value!r}")
+
+
+def parse_nonneg_int(value: str, key: str) -> int:
+    raw = value.strip()
+    if not raw.isdigit():
+        raise ValueError(f"Invalid non-negative integer for {key}: {value!r}")
+    return int(raw)
+
+
+def load_config(path: Path) -> dict[str, str]:
+    cfg: dict[str, str] = {}
+    for lineno, raw in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            raise ValueError(f"{path}:{lineno}: missing '='")
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if key not in ALLOWED_KEYS:
+            raise ValueError(f"{path}:{lineno}: disallowed key {key!r}")
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        cfg[key] = val
+    return cfg
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise ValueError(f"Refusing non-HTTPS redirect: {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_json_list(
+    url: str, *, retries: int = 3, timeout: int = 30
+) -> list[str]:
+    if not url.startswith("https://"):
+        raise ValueError(f"Refusing non-HTTPS URL: {url!r}")
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    delay = 2.0
+    last_err: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                body = resp.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError(f"Response from {url} exceeds size limit")
+            data = json.loads(body.decode("utf-8"))
+            if not isinstance(data, list) or not all(
+                isinstance(item, str) for item in data
+            ):
+                raise ValueError(f"Expected JSON string list from {url}")
+            return data
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            last_err = e
+            if isinstance(e, ValueError):
+                raise
+            if attempt < retries:
+                time.sleep(delay)
+                delay *= 2
+    raise RuntimeError(f"Failed to fetch {url}: {last_err}")
+
+
+def parse_networks(
+    entries: list[str], *, family: int | None = None
+) -> tuple[list[ipaddress.IPv4Network], list[ipaddress.IPv6Network]]:
+    v4: list[ipaddress.IPv4Network] = []
+    v6: list[ipaddress.IPv6Network] = []
+    for raw in entries:
+        item = raw.strip()
+        if not item:
+            continue
+        net = ipaddress.ip_network(item, strict=False)
+        if family is not None and net.version != family:
+            raise ValueError(
+                f"Expected IPv{family} address/CIDR, got {item!r}"
+            )
+        if isinstance(net, ipaddress.IPv4Network):
+            v4.append(net)
+        else:
+            v6.append(net)
+    return (
+        list(ipaddress.collapse_addresses(v4)),
+        list(ipaddress.collapse_addresses(v6)),
+    )
+
+
+def read_cached_geo(
+    geo_path: Path,
+) -> tuple[list[ipaddress.IPv4Network], list[ipaddress.IPv6Network]]:
+    if not geo_path.is_file():
+        return [], []
+    entries: list[str] = []
+    for raw in geo_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        token = line.split()[0]
+        entries.append(token)
+    return parse_networks(entries)
+
+
+def render_bunny_geo(
+    v4: list[ipaddress.IPv4Network], v6: list[ipaddress.IPv6Network]
+) -> str:
+    lines = ["# Managed by update-bunny-ips.py."]
+    lines.extend(f"{net} 1;" for net in v4)
+    lines.extend(f"{net} 1;" for net in v6)
+    return "\n".join(lines) + "\n"
+
+
+def render_bunny_realip(
+    v4: list[ipaddress.IPv4Network], v6: list[ipaddress.IPv6Network]
+) -> str:
+    lines = ["# Managed by update-bunny-ips.py."]
+    lines.extend(f"set_real_ip_from {net};" for net in v4)
+    lines.extend(f"set_real_ip_from {net};" for net in v6)
+    return "\n".join(lines) + "\n"
+
+
+def render_nft_ruleset(
+    v4: list[ipaddress.IPv4Network], v6: list[ipaddress.IPv6Network]
+) -> str:
+    if not v4 and not v6:
+        raise ValueError("Refusing to render empty port-443 nftables ruleset")
+    lines = [
+        "# Managed by update-bunny-ips.py.",
+        "table inet nginx_edge_filter",
+        "delete table inet nginx_edge_filter",
+        "table inet nginx_edge_filter {",
+        "    set allowed_v4 {",
+        "        type ipv4_addr",
+        "        flags interval",
+    ]
+    if v4:
+        elems = ", ".join(str(net) for net in v4)
+        lines.append(f"        elements = {{ {elems} }}")
+    lines.extend(
+        [
+            "    }",
+            "    set allowed_v6 {",
+            "        type ipv6_addr",
+            "        flags interval",
+        ]
+    )
+    if v6:
+        elems = ", ".join(str(net) for net in v6)
+        lines.append(f"        elements = {{ {elems} }}")
+    lines.extend(
+        [
+            "    }",
+            "    chain input {",
+            "        type filter hook input priority filter; policy accept;",
+            '        iifname "lo" accept',
+            "        ct state established,related accept",
+            "        tcp dport 443 ip saddr @allowed_v4 accept",
+            "        tcp dport 443 ip6 saddr @allowed_v6 accept",
+            "        tcp dport 443 drop",
+            "    }",
+            "}",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def atomic_write(path: Path, content: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _nginx_is_active() -> bool:
+    res = subprocess.run(
+        ["systemctl", "is-active", "--quiet", "nginx.service"],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return res.returncode == 0
+
+
+def update_nginx_files(
+    geo_path: Path, realip_path: Path, geo_text: str, realip_text: str
+) -> bool:
+    old_geo = (
+        geo_path.read_text(encoding="utf-8") if geo_path.exists() else None
+    )
+    old_realip = (
+        realip_path.read_text(encoding="utf-8")
+        if realip_path.exists()
+        else None
+    )
+    if old_geo == geo_text and old_realip == realip_text:
+        return False
+
+    atomic_write(geo_path, geo_text)
+    atomic_write(realip_path, realip_text)
+
+    if _nginx_is_active():
+        test = subprocess.run(
+            ["nginx", "-t"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if test.returncode != 0:
+            if old_geo is not None:
+                atomic_write(geo_path, old_geo)
+            else:
+                geo_path.unlink(missing_ok=True)
+            if old_realip is not None:
+                atomic_write(realip_path, old_realip)
+            else:
+                realip_path.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"nginx -t failed; rolled back:\n{test.stderr}"
+            )
+        subprocess.run(
+            ["systemctl", "reload", "nginx.service"],
+            check=True,
+        )
+    return True
+
+
+def update_nftables(nft_path: Path, ruleset_text: str) -> bool:
+    if nft_path.exists():
+        old_text = nft_path.read_text(encoding="utf-8")
+        if old_text == ruleset_text:
+            return False
+
+    nft_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{nft_path.name}.", dir=str(nft_path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(ruleset_text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, 0o644)
+        check = subprocess.run(
+            ["nft", "-c", "-f", tmp_name],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if check.returncode != 0:
+            raise RuntimeError(f"nft -c failed:\n{check.stderr}")
+        apply_res = subprocess.run(
+            ["nft", "-f", tmp_name],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if apply_res.returncode != 0:
+            raise RuntimeError(f"nft -f failed:\n{apply_res.stderr}")
+        os.replace(tmp_name, nft_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="update-bunny-ips.py",
+        description=(
+            "Fetch Bunny CDN edge IPs, combine with extra CIDRs, and "
+            "atomically update NGINX allowlists and nftables port-443 rules."
+        ),
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=DEFAULT_CONFIG,
+        help=f"Config file path (default: {DEFAULT_CONFIG})",
+    )
+    parser.add_argument(
+        "--skip-fetch",
+        action="store_true",
+        help=(
+            "Skip network fetch and read cached Bunny geo file when "
+            "firewall allows Bunny IPs"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    cfg = load_config(args.config)
+
+    bunny_enabled = parse_bool(
+        cfg.get("BUNNY_ENABLED", "false"), "BUNNY_ENABLED"
+    )
+    fw_enabled = parse_bool(
+        cfg.get("FIREWALL_ENABLED", "false"), "FIREWALL_ENABLED"
+    )
+    fw_allow_bunny = parse_bool(
+        cfg.get("FIREWALL_ALLOW_BUNNY", "true"), "FIREWALL_ALLOW_BUNNY"
+    )
+    v4_url = cfg.get("BUNNY_IPV4_URL", DEFAULT_V4_URL)
+    v6_url = cfg.get("BUNNY_IPV6_URL", DEFAULT_V6_URL)
+    min_v4 = parse_nonneg_int(cfg.get("MIN_IPV4_COUNT", "50"), "MIN_IPV4_COUNT")
+    min_v6 = parse_nonneg_int(cfg.get("MIN_IPV6_COUNT", "10"), "MIN_IPV6_COUNT")
+    geo_path = Path(cfg.get("NGINX_BUNNY_GEO", "/etc/nginx/bunny-geo.conf"))
+    realip_path = Path(
+        cfg.get("NGINX_BUNNY_REALIP", "/etc/nginx/bunny-realip.conf")
+    )
+    nft_path = Path(
+        cfg.get("NFT_RULESET", "/etc/nftables.d/nginx-edge-filter.nft")
+    )
+    extra_raw = [
+        item.strip()
+        for item in cfg.get("EXTRA_CIDRS", "").split(",")
+        if item.strip()
+    ]
+    extra_v4, extra_v6 = parse_networks(extra_raw)
+
+    bunny_v4: list[ipaddress.IPv4Network] = []
+    bunny_v6: list[ipaddress.IPv6Network] = []
+    if bunny_enabled and not args.skip_fetch:
+        raw_v4 = fetch_json_list(v4_url)
+        raw_v6 = fetch_json_list(v6_url)
+        bunny_v4, _ = parse_networks(raw_v4, family=4)
+        _, bunny_v6 = parse_networks(raw_v6, family=6)
+        if len(bunny_v4) < min_v4 or len(bunny_v6) < min_v6:
+            raise RuntimeError(
+                f"Bunny IP sanity floor failed: "
+                f"v4={len(bunny_v4)} (min {min_v4}), "
+                f"v6={len(bunny_v6)} (min {min_v6})"
+            )
+        update_nginx_files(
+            geo_path,
+            realip_path,
+            render_bunny_geo(bunny_v4, bunny_v6),
+            render_bunny_realip(bunny_v4, bunny_v6),
+        )
+    elif fw_enabled and fw_allow_bunny:
+        bunny_v4, bunny_v6 = read_cached_geo(geo_path)
+
+    if fw_enabled:
+        combined_v4 = list(extra_v4)
+        combined_v6 = list(extra_v6)
+        if fw_allow_bunny:
+            combined_v4.extend(bunny_v4)
+            combined_v6.extend(bunny_v6)
+        collapsed_v4 = list(ipaddress.collapse_addresses(combined_v4))
+        collapsed_v6 = list(ipaddress.collapse_addresses(combined_v6))
+        ruleset = render_nft_ruleset(collapsed_v4, collapsed_v6)
+        update_nftables(nft_path, ruleset)
+
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(1)

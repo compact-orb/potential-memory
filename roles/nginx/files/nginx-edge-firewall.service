@@ -1,0 +1,21 @@
+[Unit]
+After=network-pre.target
+Before=network-online.target nginx.service
+ConditionPathExists=/etc/nftables.d/nginx-edge-filter.nft
+Description=Load nftables port-443 edge allowlist for NGINX
+
+[Service]
+CapabilityBoundingSet=CAP_NET_ADMIN
+ExecStart=/usr/bin/nft -f /etc/nftables.d/nginx-edge-filter.nft
+ExecStop=-/usr/bin/nft delete table inet nginx_edge_filter
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RemainAfterExit=yes
+RestrictAddressFamilies=AF_NETLINK
+Type=oneshot
+
+[Install]
+WantedBy=multi-user.target

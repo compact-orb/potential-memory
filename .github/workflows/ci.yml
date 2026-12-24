@@ -48,9 +48,11 @@ jobs:
             --yes \
             ansible-core \
             ansible-lint \
+            gnupg \
             python3-jinja2 \
             python3-yaml \
             shellcheck \
+            sqlite3 \
             systemd \
             yamllint
 

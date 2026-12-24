@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Unit tests for roles/nginx Bunny CDN allowlist and nftables edge units."""
+
+from __future__ import annotations
+
+import importlib.util
+import ipaddress
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+NGINX_FILES = REPO_ROOT / "roles" / "nginx" / "files"
+SCRIPT_PATH = NGINX_FILES / "update-bunny-ips.py"
+
+
+def _load_module():
+    spec = importlib.util.spec_from_file_location(
+        "update_bunny_ips", SCRIPT_PATH
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _parse_unit_sections(path: Path) -> dict[str, list[tuple[str, str]]]:
+    sections: dict[str, list[tuple[str, str]]] = {}
+    current: str | None = None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line[0] in ("#", ";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            sections.setdefault(current, [])
+        elif "=" in line and current is not None:
+            key, val = line.split("=", 1)
+            sections[current].append((key.strip(), val.strip()))
+    return sections
+
+
+class TestUpdateBunnyIps(unittest.TestCase):
+    """Offline tests for Bunny CDN IP updater and nftables generator."""
+
+    def test_config_parser_and_https_validation(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            cfg_path = Path(tmp_str) / "edge.conf"
+            cfg_path.write_text(
+                "# comment\n"
+                "  \n"
+                "BUNNY_ENABLED=true\n"
+                'EXTRA_CIDRS="203.0.113.10, 2001:db8::/32"\n',
+                encoding="utf-8",
+            )
+            cfg = mod.load_config(cfg_path)
+            self.assertEqual(cfg["BUNNY_ENABLED"], "true")
+            self.assertEqual(cfg["EXTRA_CIDRS"], "203.0.113.10, 2001:db8::/32")
+
+            cfg_path.write_text("EVIL_KEY=1\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                mod.load_config(cfg_path)
+
+        with self.assertRaises(ValueError):
+            mod.fetch_json_list("http://insecure.example.com/list")
+
+        handler = mod._HttpsOnlyRedirectHandler()
+        with self.assertRaises(ValueError):
+            handler.redirect_request(
+                None, None, 302, "Found", {}, "http://downgrade.example.com/"
+            )
+
+    def test_render_nft_ruleset_omits_empty_elements(self) -> None:
+        mod = _load_module()
+        v4 = [ipaddress.IPv4Network("203.0.113.0/24")]
+        v6_only = [ipaddress.IPv6Network("2001:db8::/32")]
+
+        only_v4 = mod.render_nft_ruleset(v4, [])
+        self.assertIn("elements = { 203.0.113.0/24 }", only_v4)
+        self.assertEqual(only_v4.count("elements = {"), 1)
+        self.assertIn("tcp dport 443 drop", only_v4)
+        self.assertIn("policy accept;", only_v4)
+
+        only_v6 = mod.render_nft_ruleset([], v6_only)
+        self.assertIn("elements = { 2001:db8::/32 }", only_v6)
+        self.assertEqual(only_v6.count("elements = {"), 1)
+
+        with self.assertRaises(ValueError):
+            mod.render_nft_ruleset([], [])
+
+    def test_main_updates_nginx_and_nft_and_collapses_cidrs(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            nft = tmp / "edge.nft"
+            cfg = tmp / "edge.conf"
+            cfg.write_text(
+                "BUNNY_ENABLED=true\n"
+                "FIREWALL_ENABLED=true\n"
+                "FIREWALL_ALLOW_BUNNY=true\n"
+                "EXTRA_CIDRS=203.0.113.10, 203.0.113.0/24\n"
+                "MIN_IPV4_COUNT=2\n"
+                "MIN_IPV6_COUNT=1\n"
+                f"NGINX_BUNNY_GEO={geo}\n"
+                f"NGINX_BUNNY_REALIP={realip}\n"
+                f"NFT_RULESET={nft}\n",
+                encoding="utf-8",
+            )
+
+            def _fake_fetch(url: str) -> list[str]:
+                if "IPv6" in url:
+                    return ["2400:52e0:1500::1", "2400:52e0:1500::2"]
+                return ["89.187.188.1", "89.187.188.1", "89.187.188.2"]
+
+            calls: list[list[str]] = []
+
+            def _fake_run(cmd, **_kwargs):
+                calls.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with (
+                mock.patch.object(mod, "fetch_json_list", _fake_fetch),
+                mock.patch.object(mod.subprocess, "run", _fake_run),
+            ):
+                rc = mod.main(["--config", str(cfg)])
+
+            self.assertEqual(rc, 0)
+            geo_txt = geo.read_text(encoding="utf-8")
+            self.assertIn("89.187.188.1/32 1;", geo_txt)
+            self.assertIn("89.187.188.2/32 1;", geo_txt)
+            self.assertIn("2400:52e0:1500::1/128 1;", geo_txt)
+            realip_txt = realip.read_text(encoding="utf-8")
+            self.assertIn("set_real_ip_from 89.187.188.1/32;", realip_txt)
+            nft_txt = nft.read_text(encoding="utf-8")
+            self.assertIn("203.0.113.0/24", nft_txt)
+            self.assertNotIn("203.0.113.10/32", nft_txt)
+            self.assertIn("table inet nginx_edge_filter", nft_txt)
+            self.assertIn("delete table inet nginx_edge_filter", nft_txt)
+            self.assertTrue(
+                any(c[:2] == ["nginx", "-t"] for c in calls)
+            )
+            self.assertTrue(
+                any(
+                    c[:3] == ["systemctl", "reload", "nginx.service"]
+                    for c in calls
+                )
+            )
+            self.assertTrue(
+                any(c[:3] == ["nft", "-c", "-f"] for c in calls)
+            )
+            self.assertTrue(
+                any(c[:2] == ["nft", "-f"] for c in calls)
+            )
+
+    def test_sanity_floor_failure_leaves_existing_files_untouched(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            nft = tmp / "edge.nft"
+            geo.write_text("OLD GEO\n", encoding="utf-8")
+            realip.write_text("OLD REALIP\n", encoding="utf-8")
+            nft.write_text("OLD NFT\n", encoding="utf-8")
+            cfg = tmp / "edge.conf"
+            cfg.write_text(
+                "BUNNY_ENABLED=true\n"
+                "FIREWALL_ENABLED=true\n"
+                "MIN_IPV4_COUNT=50\n"
+                "MIN_IPV6_COUNT=10\n"
+                f"NGINX_BUNNY_GEO={geo}\n"
+                f"NGINX_BUNNY_REALIP={realip}\n"
+                f"NFT_RULESET={nft}\n",
+                encoding="utf-8",
+            )
+            def _few_ips(url: str) -> list[str]:
+                return ["2001:db8::1"] if "IPv6" in url else ["198.51.100.1"]
+
+            with mock.patch.object(mod, "fetch_json_list", _few_ips):
+                with self.assertRaisesRegex(RuntimeError, "sanity floor"):
+                    mod.main(["--config", str(cfg)])
+            self.assertEqual(geo.read_text(encoding="utf-8"), "OLD GEO\n")
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "OLD REALIP\n"
+            )
+            self.assertEqual(nft.read_text(encoding="utf-8"), "OLD NFT\n")
+
+    def test_nginx_test_failure_rolls_back_files(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            geo.write_text("GOOD GEO\n", encoding="utf-8")
+            realip.write_text("GOOD REALIP\n", encoding="utf-8")
+
+            def _fake_run(cmd, **_kwargs):
+                if cmd[:2] == ["systemctl", "is-active"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:2] == ["nginx", "-t"]:
+                    return subprocess.CompletedProcess(cmd, 1, "", "bad cfg")
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                with self.assertRaises(RuntimeError):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertEqual(geo.read_text(encoding="utf-8"), "GOOD GEO\n")
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "GOOD REALIP\n"
+            )
+
+    def test_skip_fetch_rebuilds_nft_from_cached_geo(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            nft = tmp / "edge.nft"
+            geo.write_text(
+                "# cached\n89.187.188.1/32 1;\n", encoding="utf-8"
+            )
+            cfg = tmp / "edge.conf"
+            cfg.write_text(
+                "BUNNY_ENABLED=true\n"
+                "FIREWALL_ENABLED=true\n"
+                "FIREWALL_ALLOW_BUNNY=true\n"
+                "EXTRA_CIDRS=198.51.100.7\n"
+                f"NGINX_BUNNY_GEO={geo}\n"
+                f"NGINX_BUNNY_REALIP={realip}\n"
+                f"NFT_RULESET={nft}\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(
+                    mod,
+                    "fetch_json_list",
+                    side_effect=AssertionError("must not fetch"),
+                ),
+                mock.patch.object(
+                    mod.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, "", ""),
+                ),
+            ):
+                rc = mod.main(["--config", str(cfg), "--skip-fetch"])
+            self.assertEqual(rc, 0)
+            nft_txt = nft.read_text(encoding="utf-8")
+            self.assertIn("89.187.188.1", nft_txt)
+            self.assertIn("198.51.100.7", nft_txt)
+
+    def test_update_nftables_idempotent_and_preserves_on_apply_fail(
+        self,
+    ) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            nft = Path(tmp_str) / "edge.nft"
+            nft.write_text("OLD RULES\n", encoding="utf-8")
+
+            with mock.patch.object(
+                mod.subprocess,
+                "run",
+                side_effect=AssertionError("must not call nft when unchanged"),
+            ):
+                changed = mod.update_nftables(nft, "OLD RULES\n")
+            self.assertFalse(changed)
+
+            def _fail_apply(cmd, **_kwargs):
+                if cmd[:3] == ["nft", "-c", "-f"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:2] == ["nft", "-f"]:
+                    return subprocess.CompletedProcess(cmd, 1, "", "boom")
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            with mock.patch.object(mod.subprocess, "run", _fail_apply):
+                with self.assertRaisesRegex(RuntimeError, "nft -f failed"):
+                    mod.update_nftables(nft, "NEW RULES\n")
+            self.assertEqual(nft.read_text(encoding="utf-8"), "OLD RULES\n")
+
+    def test_edge_systemd_units_ordering_and_hardening(self) -> None:
+        for name in (
+            "update-bunny-ips.service",
+            "update-bunny-ips.timer",
+            "nginx-edge-firewall.service",
+        ):
+            path = NGINX_FILES / name
+            text = path.read_text(encoding="utf-8")
+            self.assertTrue(
+                text.endswith("\n") and not text.endswith("\n\n"),
+                msg=f"{name} must end with single trailing newline",
+            )
+            sections = _parse_unit_sections(path)
+            for section, entries in sections.items():
+                keys = [k for k, _ in entries]
+                self.assertEqual(
+                    keys,
+                    sorted(keys),
+                    msg=f"{name} [{section}] keys are not sorted",
+                )
+
+        svc = _parse_unit_sections(NGINX_FILES / "update-bunny-ips.service")
+        svc_map = dict(svc["Service"])
+        self.assertEqual(svc_map["CapabilityBoundingSet"], "CAP_NET_ADMIN")
+        self.assertEqual(svc_map["NoNewPrivileges"], "yes")
+        self.assertEqual(svc_map["ProtectSystem"], "strict")
+
+        fw = _parse_unit_sections(NGINX_FILES / "nginx-edge-firewall.service")
+        fw_unit = dict(fw["Unit"])
+        fw_svc = dict(fw["Service"])
+        self.assertIn("nginx.service", fw_unit["Before"])
+        self.assertEqual(fw_svc["CapabilityBoundingSet"], "CAP_NET_ADMIN")
+        self.assertEqual(fw_svc["NoNewPrivileges"], "yes")
+        self.assertEqual(fw_svc["ProtectSystem"], "strict")
+        self.assertTrue(os.access(SCRIPT_PATH, os.X_OK))
+
+
+if __name__ == "__main__":
+    unittest.main()

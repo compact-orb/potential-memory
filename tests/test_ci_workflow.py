@@ -481,7 +481,7 @@ class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
             0,
             msg=f"stdout={result.stdout}\nstderr={result.stderr}",
         )
-        self.assertIn("Verified 4 systemd unit files.", result.stdout)
+        self.assertIn("Verified 9 systemd unit files.", result.stdout)
 
     def test_check_systemd_units_rejects_exec_strat_typo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
@@ -583,7 +583,7 @@ class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
             recorded[:3],
             ["verify", "--man=no", "--recursive-errors=no"],
         )
-        self.assertEqual(len(recorded), 7)
+        self.assertEqual(len(recorded), 12)
 
     def test_recursive_errors_no_ignores_unrelated_host_units(self) -> None:
         if shutil.which("systemd-analyze") is None:

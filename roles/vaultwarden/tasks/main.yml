@@ -1,0 +1,4 @@
+---
+- name: Configure Vaultwarden, NGINX, Certbot, and backups
+  ansible.builtin.include_tasks: configure.yml
+  when: vaultwarden_enabled | bool

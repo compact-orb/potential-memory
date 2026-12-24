@@ -1,0 +1,19 @@
+# Managed by Ansible (potential-memory roles/vaultwarden).
+# Place secrets in /etc/vaultwarden/secrets.env (root:root, 0600).
+DATA_FOLDER=/var/lib/vaultwarden
+ICON_CACHE_FOLDER=/var/cache/vaultwarden/icon_cache
+TMP_FOLDER=/var/cache/vaultwarden/tmp
+LOG_FILE=/var/log/vaultwarden/vaultwarden.log
+DOMAIN={{ vaultwarden_domain }}
+ROCKET_ADDRESS={{ vaultwarden_rocket_address }}
+ROCKET_PORT={{ vaultwarden_rocket_port }}
+WEB_VAULT_ENABLED={{ vaultwarden_web_vault_enabled | bool | lower }}
+SIGNUPS_ALLOWED={{ vaultwarden_signups_allowed | bool | lower }}
+INVITATIONS_ALLOWED={{ vaultwarden_invitations_allowed | bool | lower }}
+ICON_REDIRECT_CODE={{ vaultwarden_icon_redirect_code }}
+PUSH_ENABLED={{ vaultwarden_push_enabled | bool | lower }}
+EXTENDED_LOGGING=true
+LOG_LEVEL=info
+{% for key, value in (vaultwarden_extra_env | dictsort) %}
+{{ key }}={{ value }}
+{% endfor %}

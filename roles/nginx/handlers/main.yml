@@ -1,0 +1,31 @@
+---
+- name: Reload systemd manager
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: systemd_is_booted
+
+- name: Check if nginx.service is active before reloading
+  ansible.builtin.command:
+    cmd: systemctl is-active --quiet nginx.service
+  register: _nginx_active_check
+  changed_when: false
+  failed_when: false
+  listen: Reload nginx
+  when: systemd_is_booted
+
+- name: Validate NGINX configuration
+  ansible.builtin.command:
+    cmd: nginx -t
+  changed_when: false
+  listen: Reload nginx
+  when:
+    - systemd_is_booted
+    - (_nginx_active_check.rc | default(1)) == 0
+
+- name: Reload nginx
+  ansible.builtin.systemd_service:
+    name: nginx.service
+    state: reloaded
+  when:
+    - systemd_is_booted
+    - (_nginx_active_check.rc | default(1)) == 0

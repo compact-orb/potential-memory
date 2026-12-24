@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically refresh Bunny CDN IP allowlists
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=6h
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

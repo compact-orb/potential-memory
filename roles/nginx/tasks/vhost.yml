@@ -1,0 +1,136 @@
+---
+- name: Validate NGINX vhost parameters
+  ansible.builtin.assert:
+    that:
+      - nginx_vhost_name is match('^[a-z0-9][a-z0-9-]*\\Z')
+      - >-
+        nginx_cert_domain is
+        match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\\Z')
+      - nginx_server_names is sequence
+      - nginx_server_names is not string
+      - nginx_server_names | length > 0
+      - >-
+        nginx_server_names
+        | select('match', '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\\Z')
+        | list | length == (nginx_server_names | length)
+      - nginx_certbot_webroot is match('^/[A-Za-z0-9._/-]+\\Z')
+      - "'..' not in nginx_certbot_webroot.split('/')"
+      - nginx_client_max_body_size is match('^[0-9]+[kKmMgG]?\\Z')
+      - nginx_trusted_proxies is sequence
+      - nginx_trusted_proxies is not string
+      - >-
+        nginx_trusted_proxies
+        | select('match', '^[0-9A-Fa-f:.]+(/[0-9]{1,3})?\\Z')
+        | list | length == (nginx_trusted_proxies | length)
+      - nginx_real_ip_header is match('^[A-Za-z0-9-]+\\Z')
+      - >-
+        (nginx_proxy_read_timeout | default('') | string | length == 0)
+        or (nginx_proxy_read_timeout | string is match('^[0-9]+[smhd]?\\Z'))
+      - nginx_extra_location_config is sequence
+      - nginx_extra_location_config is not string
+      - >-
+        nginx_upstream is
+        match('^https?://[A-Za-z0-9\\[\\]][A-Za-z0-9._:/\\[\\]-]*\\Z')
+      - nginx_upstream_keepalive | string is match('^[0-9]+\\Z')
+      - >-
+        (nginx_subpath | length == 0)
+        or (nginx_subpath is
+            match('^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*\\Z'))
+      - "'..' not in nginx_subpath.split('/')"
+      - >-
+        (nginx_subpath | length == 0)
+        or ('/' not in nginx_upstream.split('://', 1)[1])
+      - >-
+        (not (nginx_certbot_enabled | bool))
+        or ((nginx_certbot_email | default('') | length > 0)
+            and (nginx_certbot_email is match('^[^-\\s][^\\s]*\\Z')))
+    fail_msg: >-
+      Invalid NGINX vhost parameters for {{ nginx_vhost_name | default('') }}.
+      Check nginx_vhost_name, nginx_cert_domain, nginx_server_names,
+      nginx_certbot_webroot, nginx_client_max_body_size, nginx_trusted_proxies,
+      nginx_real_ip_header, nginx_proxy_read_timeout,
+      nginx_extra_location_config, nginx_upstream, nginx_upstream_keepalive,
+      nginx_subpath, and nginx_certbot_email.
+
+- name: Check existing TLS certificate for {{ nginx_cert_domain }}
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ nginx_cert_domain }}/{{ item }}"
+  loop:
+    - fullchain.pem
+    - privkey.pem
+  register: _nginx_cert_initial
+  check_mode: false
+
+- name: Set initial TLS readiness fact
+  ansible.builtin.set_fact:
+    _nginx_tls_ready: >-
+      {{ (_nginx_cert_initial.results
+          | selectattr('stat.exists') | list | length) == 2 }}
+
+- name: Bootstrap HTTP-only vhost and issue Certbot certificate
+  when:
+    - nginx_certbot_enabled | bool
+    - not (_nginx_tls_ready | bool)
+  block:
+    - name: Render HTTP-only NGINX vhost for ACME webroot challenge
+      ansible.builtin.template:
+        src: vhost.conf.j2
+        dest: "/etc/nginx/conf.d/{{ nginx_vhost_name }}.conf"
+        owner: root
+        group: root
+        mode: '0644'
+      no_log: "{{ (nginx_subpath | length > 0) | bool }}"
+      notify: Reload nginx
+
+    - name: Ensure nginx.service is running for ACME challenge
+      ansible.builtin.systemd_service:
+        name: nginx.service
+        enabled: true
+        state: started
+      when: systemd_is_booted
+
+    - name: Flush handlers so NGINX serves ACME challenge
+      ansible.builtin.meta: flush_handlers
+      when: systemd_is_booted
+
+    - name: Issue TLS certificate with Certbot webroot
+      ansible.builtin.command:
+        argv:
+          - certbot
+          - certonly
+          - --non-interactive
+          - --agree-tos
+          - --webroot
+          - --webroot-path
+          - "{{ nginx_certbot_webroot }}"
+          - --domain
+          - "{{ nginx_cert_domain }}"
+          - --email
+          - "{{ nginx_certbot_email }}"
+      changed_when: true
+      when: systemd_is_booted and not ansible_check_mode
+
+    - name: Re-check TLS certificate after Certbot run
+      ansible.builtin.stat:
+        path: "/etc/letsencrypt/live/{{ nginx_cert_domain }}/{{ item }}"
+      loop:
+        - fullchain.pem
+        - privkey.pem
+      register: _nginx_cert_after
+      check_mode: false
+
+    - name: Update TLS readiness fact after Certbot run
+      ansible.builtin.set_fact:
+        _nginx_tls_ready: >-
+          {{ (_nginx_cert_after.results
+              | selectattr('stat.exists') | list | length) == 2 }}
+
+- name: Render final NGINX vhost config for {{ nginx_vhost_name }}
+  ansible.builtin.template:
+    src: vhost.conf.j2
+    dest: "/etc/nginx/conf.d/{{ nginx_vhost_name }}.conf"
+    owner: root
+    group: root
+    mode: '0644'
+  no_log: "{{ (nginx_subpath | length > 0) | bool }}"
+  notify: Reload nginx
