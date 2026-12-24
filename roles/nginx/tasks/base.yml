@@ -147,7 +147,7 @@
   register: _nginx_nft_ruleset_stat
   check_mode: false
 
-- name: Synchronize Bunny CDN allowlists and nftables edge ruleset
+- name: Sync Bunny allowlists and nftables ruleset  # noqa: no-handler
   ansible.builtin.command:
     argv: >-
       {{ ['/usr/local/sbin/update-bunny-ips.py',
