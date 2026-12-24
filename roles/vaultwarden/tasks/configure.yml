@@ -60,6 +60,7 @@
     owner: root
     group: vaultwarden
     mode: '0640'
+  no_log: "{{ (vaultwarden_subpath | length > 0) | bool }}"
   notify: Restart vaultwarden
 
 - name: Install vaultwarden secrets EnvironmentFile drop-in
@@ -88,7 +89,7 @@
 - name: Derive public hostname from vaultwarden_domain
   ansible.builtin.set_fact:
     _vaultwarden_public_host: >-
-      {{ vaultwarden_domain | regex_replace('^https://([^/:]+).*$', '\1') }}
+      {{ vaultwarden_domain | ansible.builtin.urlsplit('hostname') }}
 
 - name: Configure shared NGINX and Certbot base
   ansible.builtin.include_role:

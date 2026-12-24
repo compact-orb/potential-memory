@@ -1,15 +1,30 @@
 # Managed by Ansible (potential-memory roles/nginx).
-{% set _upstream_name = nginx_vhost_name | replace('-', '_') | replace('.', '_') ~ '_backend' %}
+{% set _upstream_name = nginx_vhost_name
+   | replace('-', '_') | replace('.', '_') ~ '_backend' %}
 {% set _upstream_scheme = nginx_upstream.split('://', 1)[0] %}
 {% set _upstream_rest = nginx_upstream.split('://', 1)[1] %}
 {% set _upstream_hostport = _upstream_rest.split('/', 1)[0] %}
-{% set _upstream_path = ('/' ~ _upstream_rest.split('/', 1)[1]) if '/' in _upstream_rest else '' %}
-{% if _upstream_scheme == 'https' and ':' not in _upstream_hostport.split(']')[-1] %}
+{% if _upstream_hostport.startswith('[') %}
+{% set _upstream_host = _upstream_hostport.split(']', 1)[0][1:] %}
+{% else %}
+{% set _upstream_host = _upstream_hostport.split(':', 1)[0] %}
+{% endif %}
+{% if '/' in _upstream_rest %}
+{% set _upstream_path = '/' ~ _upstream_rest.split('/', 1)[1] %}
+{% else %}
+{% set _upstream_path = '' %}
+{% endif %}
+{% set _has_port = ':' in _upstream_hostport.split(']')[-1] %}
+{% if _upstream_scheme == 'https' and not _has_port %}
 {% set _upstream_server = _upstream_hostport ~ ':443' %}
 {% else %}
 {% set _upstream_server = _upstream_hostport %}
 {% endif %}
-{% set _upstream_base = (_upstream_scheme ~ '://' ~ _upstream_name) if (nginx_upstream_keepalive | int > 0) else (_upstream_scheme ~ '://' ~ _upstream_hostport) %}
+{% if nginx_upstream_keepalive | int > 0 %}
+{% set _upstream_base = _upstream_scheme ~ '://' ~ _upstream_name %}
+{% else %}
+{% set _upstream_base = _upstream_scheme ~ '://' ~ _upstream_hostport %}
+{% endif %}
 {% if nginx_subpath | length > 0 %}
 {% set _location_match = '^~ ' ~ nginx_subpath ~ '/' %}
 {% set _proxy_pass_target = _upstream_base %}
@@ -17,7 +32,14 @@
 {% set _location_match = '/' %}
 {% set _proxy_pass_target = _upstream_base ~ _upstream_path %}
 {% endif %}
-{% set _use_bunny_realip = (nginx_allow_edge_only | bool) and ((nginx_bunny_cdn_enabled | bool) or ((nginx_firewall_enabled | bool) and (nginx_firewall_allow_bunny | bool))) %}
+{% if _nginx_sync_bunny is defined %}
+{% set _sync_bunny = _nginx_sync_bunny | bool %}
+{% else %}
+{% set _sync_bunny = (nginx_bunny_cdn_enabled | bool)
+   or ((nginx_firewall_enabled | bool)
+       and (nginx_firewall_allow_bunny | bool)) %}
+{% endif %}
+{% set _use_bunny_realip = (nginx_allow_edge_only | bool) and _sync_bunny %}
 {% if (_nginx_tls_ready | bool) and (nginx_upstream_keepalive | int > 0) %}
 upstream {{ _upstream_name }} {
     server {{ _upstream_server }};
@@ -51,8 +73,9 @@ server {
     http2 on;
     server_name {{ nginx_server_names | unique | join(' ') }};
 
-    ssl_certificate /etc/letsencrypt/live/{{ nginx_cert_domain }}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/{{ nginx_cert_domain }}/privkey.pem;
+{% set _cert_dir = '/etc/letsencrypt/live/' ~ nginx_cert_domain %}
+    ssl_certificate {{ _cert_dir }}/fullchain.pem;
+    ssl_certificate_key {{ _cert_dir }}/privkey.pem;
 
     client_max_body_size {{ nginx_client_max_body_size }};
 {% if nginx_allow_edge_only | bool %}
@@ -91,6 +114,7 @@ server {
 {% if _upstream_scheme == 'https' %}
         proxy_ssl_verify on;
         proxy_ssl_server_name on;
+        proxy_ssl_name {{ _upstream_host }};
         proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
 {% endif %}
         proxy_http_version 1.1;
