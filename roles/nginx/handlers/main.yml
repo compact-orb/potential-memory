@@ -5,7 +5,7 @@
   when: systemd_is_booted
 
 - name: Check if nginx.service is active before reloading
-  ansible.builtin.command:
+  ansible.builtin.command:  # noqa: command-instead-of-module
     cmd: systemctl is-active --quiet nginx.service
   register: _nginx_active_check
   changed_when: false
