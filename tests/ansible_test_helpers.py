@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,6 +24,20 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TEST_PLUGINS_DIR = REPO_ROOT / "test_plugins"
 FILTER_PLUGINS_DIR = REPO_ROOT / "filter_plugins"
 NGINX_DEFAULTS_PATH = REPO_ROOT / "roles" / "nginx" / "defaults" / "main.yml"
+
+_BOOTED_RE = re.compile(r"\bsystemd_is_booted\b")
+_PATH_MODULES = (
+    "ansible.builtin.copy",
+    "ansible.builtin.file",
+    "ansible.builtin.template",
+    "ansible.builtin.lineinfile",
+    "ansible.builtin.stat",
+    "copy",
+    "file",
+    "template",
+    "lineinfile",
+    "stat",
+)
 
 
 @dataclass(frozen=True)
@@ -65,6 +80,104 @@ def load_yaml(path: Path) -> object:
     """Load and return parsed YAML content from *path*."""
     with path.open(encoding="utf-8") as handle:
         return yaml.safe_load(handle)
+
+
+def load_yaml_list(path: Path) -> list[dict[str, object]]:
+    """Load *path* and validate that it is a YAML list of mappings."""
+    data = load_yaml(path)
+    if not isinstance(data, list) or not all(
+        isinstance(item, dict) for item in data
+    ):
+        raise TypeError(
+            f"Expected list of mappings in {path}, got {type(data).__name__}"
+        )
+    return data
+
+
+def find_task_by_name(
+    tasks: Sequence[object],
+    name: str,
+) -> dict[str, object]:
+    """Return the unique task or handler dict with exact *name*."""
+    matches = [
+        task
+        for task, _ in walk_tasks(list(tasks))
+        if task.get("name") == name
+    ]
+    if len(matches) != 1:
+        raise AssertionError(
+            f"Expected 1 task named {name!r}, found {len(matches)}"
+        )
+    return matches[0]
+
+
+def find_tasks_by_dest(
+    tasks: Sequence[object],
+    dest: str,
+    *,
+    module: str | None = None,
+) -> list[dict[str, object]]:
+    """Return tasks targeting *dest* via dest: or path: attributes."""
+    modules = (module,) if module is not None else _PATH_MODULES
+    matches: list[dict[str, object]] = []
+    for task, _ in walk_tasks(list(tasks)):
+        for mod in modules:
+            cfg = task.get(mod)
+            if isinstance(cfg, dict) and (
+                cfg.get("dest") == dest or cfg.get("path") == dest
+            ):
+                matches.append(task)
+                break
+    return matches
+
+
+def find_task_by_dest(
+    tasks: Sequence[object],
+    dest: str,
+    *,
+    module: str | None = None,
+) -> dict[str, object]:
+    """Return the unique task targeting *dest* via dest: or path:."""
+    matches = find_tasks_by_dest(tasks, dest, module=module)
+    if len(matches) != 1:
+        mod_hint = f" (module={module!r})" if module is not None else ""
+        raise AssertionError(
+            f"Expected 1 task targeting {dest!r}{mod_hint}, "
+            f"found {len(matches)}"
+        )
+    return matches[0]
+
+
+def assert_owner_group_mode(
+    test_case: unittest.TestCase,
+    cfg: Mapping[str, object],
+    *,
+    mode: str,
+    owner: str = "root",
+    group: str = "root",
+) -> None:
+    """Assert that a task module config sets owner, group, and mode."""
+    test_case.assertEqual(cfg.get("owner"), owner)
+    test_case.assertEqual(cfg.get("group"), group)
+    test_case.assertEqual(cfg.get("mode"), mode)
+
+
+def assert_handler_boot_guarded(
+    test_case: unittest.TestCase,
+    handler: Mapping[str, object],
+) -> list[str]:
+    """Assert that *handler* is gated on systemd_is_booted; return clauses."""
+    clauses = normalize_when(handler.get("when"))
+    when_text = " ".join(clauses)
+    test_case.assertRegex(
+        when_text,
+        _BOOTED_RE,
+        msg=(
+            f"Handler {handler.get('name')!r} must be gated on "
+            f"systemd_is_booted; got when={clauses!r}"
+        ),
+    )
+    return clauses
 
 
 def make_jinja_env(templates_dir: Path) -> jinja2.Environment:
