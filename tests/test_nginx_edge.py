@@ -868,6 +868,119 @@ class TestUpdateBunnyIps(unittest.TestCase):
                 )
                 fcntl.flock(check_handle.fileno(), fcntl.LOCK_UN)
 
+    def test_main_acquires_lock_after_fetch_allowing_concurrent_skip_fetch(
+        self,
+    ) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            nft = tmp / "edge.nft"
+            lock_file = tmp / ".update-bunny-ips.lock"
+            cfg = tmp / "edge.conf"
+            geo.write_text(
+                "# Managed by update-bunny-ips.py.\n"
+                "89.187.188.0/24 1;\n"
+                "2a02:6ea0::/48 1;\n",
+                encoding="utf-8",
+            )
+            cfg.write_text(
+                "BUNNY_ENABLED=true\n"
+                "FIREWALL_ENABLED=true\n"
+                "FIREWALL_ALLOW_BUNNY=true\n"
+                "MIN_IPV4_COUNT=1\n"
+                "MIN_IPV6_COUNT=1\n"
+                f"NGINX_BUNNY_GEO={geo}\n"
+                f"NGINX_BUNNY_REALIP={realip}\n"
+                f"NFT_RULESET={nft}\n"
+                f"LOCK_FILE={lock_file}\n",
+                encoding="utf-8",
+            )
+
+            fetch_started = threading.Event()
+            release_fetch = threading.Event()
+            probe_succeeded: list[bool] = []
+            fetch_errors: list[BaseException] = []
+            fetch_result: list[int] = []
+            skip_errors: list[BaseException] = []
+            skip_result: list[int] = []
+            skip_done = threading.Event()
+            nginx_updates: list[Path] = []
+            nft_updates: list[Path] = []
+
+            def _mock_fetch(url: str) -> list[str]:
+                with lock_file.open("a+", encoding="utf-8") as probe_handle:
+                    fcntl.flock(
+                        probe_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB
+                    )
+                    probe_succeeded.append(True)
+                    fcntl.flock(probe_handle.fileno(), fcntl.LOCK_UN)
+                fetch_started.set()
+                release_fetch.wait(timeout=5.0)
+                if url == mod.DEFAULT_V6_URL:
+                    return ["2a02:6ea0::/48"]
+                return ["89.187.188.0/24"]
+
+            def _mock_update_nginx(
+                g_path: Path,
+                _r_path: Path,
+                _geo_txt: str,
+                _realip_txt: str,
+            ) -> bool:
+                nginx_updates.append(g_path)
+                return True
+
+            def _mock_update_nft(n_path: Path, _ruleset: str) -> bool:
+                nft_updates.append(n_path)
+                return True
+
+            def _fetch_worker() -> None:
+                try:
+                    fetch_result.append(mod.main(["--config", str(cfg)]))
+                except BaseException as exc:
+                    fetch_errors.append(exc)
+                finally:
+                    fetch_started.set()
+
+            def _skip_worker() -> None:
+                try:
+                    skip_result.append(
+                        mod.main(["--config", str(cfg), "--skip-fetch"])
+                    )
+                except BaseException as exc:
+                    skip_errors.append(exc)
+                finally:
+                    skip_done.set()
+
+            with (
+                mock.patch.object(mod, "fetch_json_list", _mock_fetch),
+                mock.patch.object(
+                    mod, "update_nginx_files", _mock_update_nginx
+                ),
+                mock.patch.object(mod, "update_nftables", _mock_update_nft),
+            ):
+                fetch_thread = threading.Thread(target=_fetch_worker)
+                fetch_thread.start()
+                self.assertTrue(fetch_started.wait(timeout=5.0))
+                try:
+                    skip_thread = threading.Thread(target=_skip_worker)
+                    skip_thread.start()
+                    self.assertTrue(skip_done.wait(timeout=2.0))
+                    skip_thread.join(timeout=5.0)
+                finally:
+                    release_fetch.set()
+                fetch_thread.join(timeout=5.0)
+
+            self.assertFalse(fetch_thread.is_alive())
+            self.assertEqual(fetch_errors, [])
+            self.assertEqual(fetch_result, [0])
+            self.assertEqual(skip_errors, [])
+            self.assertEqual(skip_result, [0])
+            self.assertEqual(probe_succeeded, [True, True])
+            self.assertEqual(nginx_updates, [geo])
+            self.assertEqual(nft_updates, [nft, nft])
+
     def test_parse_bunny_networks_rejects_invalid_and_non_public_cidrs(
         self,
     ) -> None:
