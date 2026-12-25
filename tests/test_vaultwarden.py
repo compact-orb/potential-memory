@@ -12,106 +12,38 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import jinja2
-import yaml
+from tests.ansible_test_helpers import (
+    ProbeCase,
+    assert_disabled_role_skips,
+    load_yaml,
+    make_jinja_env,
+    parse_unit_sections,
+    run_assertion_probe_batch,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROLE_DIR = REPO_ROOT / "roles" / "vaultwarden"
 NGINX_ROLE_DIR = REPO_ROOT / "roles" / "nginx"
 DEFAULTS_PATH = ROLE_DIR / "defaults" / "main.yml"
-NGINX_DEFAULTS_PATH = NGINX_ROLE_DIR / "defaults" / "main.yml"
 FILES_DIR = ROLE_DIR / "files"
 TEMPLATES_DIR = ROLE_DIR / "templates"
-NGINX_TEMPLATES_DIR = NGINX_ROLE_DIR / "templates"
 BACKUP_SCRIPT = FILES_DIR / "vaultwarden-backup.sh"
-
-
-def _load_defaults(path: Path = DEFAULTS_PATH) -> dict[str, object]:
-    with path.open(encoding="utf-8") as handle:
-        data = yaml.safe_load(handle)
-    assert isinstance(data, dict)
-    return data
-
-
-def _make_jinja_env(
-    templates_dir: Path = TEMPLATES_DIR,
-) -> jinja2.Environment:
-    env = jinja2.Environment(
-        loader=jinja2.FileSystemLoader(str(templates_dir)),
-        undefined=jinja2.StrictUndefined,
-        keep_trailing_newline=True,
-    )
-    env.filters["bool"] = lambda val: bool(val)
-    env.filters["dictsort"] = lambda val: sorted(val.items())
-    env.filters["unique"] = lambda seq: list(dict.fromkeys(seq))
-    return env
-
-
-def _parse_unit_sections(path: Path) -> dict[str, list[tuple[str, str]]]:
-    sections: dict[str, list[tuple[str, str]]] = {}
-    current: str | None = None
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line[0] in ("#", ";"):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            current = line[1:-1]
-            sections.setdefault(current, [])
-        elif "=" in line and current is not None:
-            key, val = line.split("=", 1)
-            sections[current].append((key.strip(), val.strip()))
-    return sections
 
 
 class TestVaultwardenRole(unittest.TestCase):
     """Tests for opt-in Vaultwarden role, templates, units, and backups."""
 
     def test_disabled_by_default_skips_configure(self) -> None:
-        self.assertIsNotNone(shutil.which("ansible-playbook"))
-        defaults = _load_defaults()
+        defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
         self.assertIs(defaults["vaultwarden_enabled"], False)
-
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            playbook = tmp / "probe.yml"
-            playbook.write_text(
-                yaml.safe_dump(
-                    [
-                        {
-                            "name": "Probe disabled vaultwarden role",
-                            "hosts": "localhost",
-                            "connection": "local",
-                            "gather_facts": False,
-                            "vars": {"systemd_is_booted": False},
-                            "roles": [str(ROLE_DIR)],
-                        }
-                    ],
-                    sort_keys=False,
-                ),
-                encoding="utf-8",
-            )
-            res = subprocess.run(
-                [
-                    "ansible-playbook",
-                    "--inventory=localhost,",
-                    str(playbook),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=30,
-            )
-        self.assertEqual(
-            res.returncode,
-            0,
-            msg=f"stdout={res.stdout}\nstderr={res.stderr}",
-        )
-        self.assertIn("skipping", res.stdout)
-        self.assertIn("failed=0", res.stdout)
+        assert_disabled_role_skips(self, ROLE_DIR)
 
     def test_vaultwarden_conf_template_non_secret(self) -> None:
-        env = _make_jinja_env()
-        ctx = dict(_load_defaults())
+        env = make_jinja_env(TEMPLATES_DIR)
+        defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+        ctx = dict(defaults)
         ctx.update(
             {
                 "vaultwarden_domain": "https://vault.example.com",
@@ -153,11 +85,12 @@ class TestVaultwardenRole(unittest.TestCase):
         self.assertIn("ENABLE_WEBSOCKET=true", disabled)
 
     def test_vaultwarden_web_vault_folder_assertions(self) -> None:
-        cfg_tasks = yaml.safe_load(
-            (ROLE_DIR / "tasks" / "configure.yml").read_text(encoding="utf-8")
-        )
+        cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
+        assert isinstance(cfg_tasks, list)
         assert_task = cfg_tasks[0]
-        base_vars = dict(_load_defaults())
+        defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+        base_vars = dict(defaults)
         base_vars.update(
             {
                 "vaultwarden_domain": "https://vault.example.com",
@@ -165,357 +98,45 @@ class TestVaultwardenRole(unittest.TestCase):
                 "vaultwarden_certbot_enabled": False,
             }
         )
-        with tempfile.TemporaryDirectory() as tmp_str:
-            pb = Path(tmp_str) / "probe.yml"
-
-            def _run(overrides: dict[str, object]) -> int:
-                vars_map = dict(base_vars)
-                vars_map.update(overrides)
-                pb.write_text(
-                    yaml.safe_dump(
-                        [
-                            {
-                                "name": "Probe vaultwarden assertions",
-                                "hosts": "localhost",
-                                "connection": "local",
-                                "gather_facts": False,
-                                "vars": vars_map,
-                                "tasks": [assert_task],
-                            }
-                        ]
-                    ),
-                    encoding="utf-8",
-                )
-                res = subprocess.run(
-                    ["ansible-playbook", "--inventory=localhost,", str(pb)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=30,
-                )
-                return res.returncode
-
-            self.assertEqual(_run({}), 0)
-            self.assertEqual(
-                _run({"vaultwarden_web_vault_folder": "/opt/vw-web/dist"}),
-                0,
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_web_vault_folder": ""}),
-                0,
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_web_vault_folder": "web-vault"}),
-                0,
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_web_vault_folder": "/usr/share/../etc"}),
-                0,
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_web_vault_folder": "/usr/share/bad;path"}),
-                0,
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_web_vault_folder": "/usr/share/bad\npath"}),
-                0,
-            )
-
-    def test_shared_nginx_conf_catch_all(self) -> None:
-        conf = (NGINX_ROLE_DIR / "files" / "nginx.conf").read_text(
-            encoding="utf-8"
+        cases = (
+            ProbeCase("default_folder", {}, expect_pass=True),
+            ProbeCase(
+                "custom_folder",
+                {"vaultwarden_web_vault_folder": "/opt/vw-web/dist"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "empty_folder",
+                {"vaultwarden_web_vault_folder": ""},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "relative_folder",
+                {"vaultwarden_web_vault_folder": "web-vault"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "traversal_folder",
+                {"vaultwarden_web_vault_folder": "/usr/share/../etc"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "semicolon_folder",
+                {"vaultwarden_web_vault_folder": "/usr/share/bad;path"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "newline_folder",
+                {"vaultwarden_web_vault_folder": "/usr/share/bad\npath"},
+                expect_pass=False,
+            ),
         )
-        self.assertIn("worker_connections 1024;", conf)
-        self.assertIn("listen 80 default_server;", conf)
-        self.assertIn("return 444;", conf)
-        self.assertIn("listen 443 ssl default_server;", conf)
-        self.assertIn("ssl_reject_handshake on;", conf)
-        self.assertEqual(conf.count("return 444;"), 2)
-        self.assertIn("ssl_protocols TLSv1.2 TLSv1.3;", conf)
-        self.assertIn("ssl_session_cache shared:SSL:10m;", conf)
-        self.assertIn("gzip on;", conf)
-        self.assertIn("gzip_proxied any;", conf)
-        self.assertIn("'' '';", conf)
-        self.assertIn("geo $realip_remote_addr $nginx_edge_allowed {", conf)
-        self.assertIn("include /etc/nginx/edge-allowlist-geo.conf;", conf)
-        self.assertIn("include /etc/nginx/conf.d/*.conf;", conf)
-
-    def test_nginx_vhost_template_modes_and_multi_host(self) -> None:
-        env = _make_jinja_env(NGINX_TEMPLATES_DIR)
-        ctx = dict(_load_defaults(NGINX_DEFAULTS_PATH))
-        ctx.update(
-            {
-                "nginx_vhost_name": "vaultwarden",
-                "nginx_cert_domain": "origin.example.com",
-                "nginx_server_names": [
-                    "origin.example.com",
-                    "vault.example.com",
-                    "origin.example.com",
-                ],
-                "nginx_upstream": "http://127.0.0.1:8000",
-                "nginx_client_max_body_size": "525M",
-                "nginx_trusted_proxies": ["10.0.0.0/8", "192.0.2.1"],
-            }
+        run_assertion_probe_batch(
+            self,
+            tasks=[assert_task],
+            base_vars=base_vars,
+            cases=cases,
         )
-
-        ctx["_nginx_tls_ready"] = False
-        bootstrap = env.get_template("vhost.conf.j2").render(ctx)
-        self.assertIn("listen 80;", bootstrap)
-        self.assertNotIn("default_server", bootstrap)
-        self.assertIn(
-            "server_name origin.example.com vault.example.com;",
-            bootstrap,
-        )
-        self.assertIn("/.well-known/acme-challenge/", bootstrap)
-        self.assertIn("return 404;", bootstrap)
-        self.assertNotIn("listen 443", bootstrap)
-        self.assertNotIn("ssl_certificate", bootstrap)
-
-        ctx["_nginx_tls_ready"] = True
-        tls = env.get_template("vhost.conf.j2").render(ctx)
-        self.assertIn("return 301 https://$host$request_uri;", tls)
-        self.assertIn("listen 443 ssl;", tls)
-        self.assertNotIn("default_server", tls)
-        self.assertIn("http2 on;", tls)
-        self.assertIn(
-            "/etc/letsencrypt/live/origin.example.com/fullchain.pem",
-            tls,
-        )
-        self.assertIn(
-            'add_header Strict-Transport-Security "max-age=31536000" always;',
-            tls,
-        )
-        self.assertNotIn("ssl_session_cache", tls)
-        self.assertIn("upstream vaultwarden_backend {", tls)
-        self.assertIn("server 127.0.0.1:8000;", tls)
-        self.assertIn("keepalive 16;", tls)
-        self.assertIn("proxy_pass http://vaultwarden_backend;", tls)
-        self.assertNotIn("proxy_ssl_name", tls)
-        self.assertIn("proxy_set_header Upgrade $http_upgrade;", tls)
-        self.assertIn("proxy_set_header Connection $connection_upgrade;", tls)
-        self.assertIn("proxy_set_header Host $host;", tls)
-        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", tls)
-        self.assertNotIn("$proxy_add_x_forwarded_for", tls)
-        self.assertIn("set_real_ip_from 10.0.0.0/8;", tls)
-        self.assertIn("set_real_ip_from 192.0.2.1;", tls)
-        self.assertIn("real_ip_header X-Forwarded-For;", tls)
-        self.assertIn("real_ip_recursive on;", tls)
-        self.assertNotIn("proxy_buffering off;", tls)
-
-        ctx["nginx_proxy_buffering"] = False
-        ctx["nginx_proxy_request_buffering"] = False
-        ctx["nginx_extra_location_config"] = ["proxy_set_header X-Test 1;"]
-        sse = env.get_template("vhost.conf.j2").render(ctx)
-        self.assertIn("gzip off;", sse)
-        self.assertIn("proxy_buffering off;", sse)
-        self.assertIn("proxy_request_buffering off;", sse)
-        self.assertIn("proxy_read_timeout 3600s;", sse)
-        self.assertIn("proxy_send_timeout 3600s;", sse)
-        self.assertIn("proxy_set_header X-Test 1;", sse)
-
-        ctx["nginx_vhost_name"] = "mail-mcp"
-        ctx["nginx_upstream"] = "http://127.0.0.1:9000/mcp"
-        mcp = env.get_template("vhost.conf.j2").render(ctx)
-        self.assertIn("upstream mail_mcp_backend {", mcp)
-        self.assertIn("server 127.0.0.1:9000;", mcp)
-        self.assertIn("proxy_pass http://mail_mcp_backend/mcp;", mcp)
-
-        ctx["nginx_vhost_name"] = "secure-app"
-        ctx["nginx_upstream"] = "https://backend.internal"
-        ctx["nginx_real_ip_header"] = "x-forwarded-for"
-        https_up = env.get_template("vhost.conf.j2").render(ctx)
-        self.assertIn("server backend.internal:443;", https_up)
-        self.assertIn("proxy_pass https://secure_app_backend;", https_up)
-        self.assertIn("proxy_ssl_verify on;", https_up)
-        self.assertIn("proxy_ssl_server_name on;", https_up)
-        self.assertIn("proxy_ssl_name backend.internal;", https_up)
-        self.assertIn("real_ip_recursive on;", https_up)
-
-        ctx["nginx_upstream"] = "https://backend.internal:8443"
-        https_port = env.get_template("vhost.conf.j2").render(ctx)
-        self.assertIn("server backend.internal:8443;", https_port)
-        self.assertIn("proxy_ssl_name backend.internal;", https_port)
-
-        ctx["nginx_upstream"] = "https://[2001:db8::1]:8443"
-        https_v6_port = env.get_template("vhost.conf.j2").render(ctx)
-        self.assertIn("server [2001:db8::1]:8443;", https_v6_port)
-        self.assertIn("proxy_ssl_name 2001:db8::1;", https_v6_port)
-
-        ctx["nginx_upstream"] = "https://[2001:db8::1]"
-        https_v6 = env.get_template("vhost.conf.j2").render(ctx)
-        self.assertIn("server [2001:db8::1]:443;", https_v6)
-        self.assertIn("proxy_ssl_name 2001:db8::1;", https_v6)
-
-    def test_nginx_vhost_subpath_edge_only_and_validation(self) -> None:
-        env = _make_jinja_env(NGINX_TEMPLATES_DIR)
-        base_ctx = dict(_load_defaults(NGINX_DEFAULTS_PATH))
-        base_ctx.update(
-            {
-                "nginx_vhost_name": "vaultwarden",
-                "nginx_cert_domain": "origin.example.com",
-                "nginx_server_names": ["origin.example.com"],
-                "nginx_upstream": "http://127.0.0.1:8000",
-                "_nginx_tls_ready": True,
-            }
-        )
-
-        # End-to-end subpath + Bunny CDN edge-only enforcement
-        ctx = dict(base_ctx)
-        ctx.update(
-            {
-                "nginx_subpath": "/vault",
-                "nginx_bunny_cdn_enabled": True,
-                "nginx_allow_edge_only": True,
-            }
-        )
-        rendered = env.get_template("vhost.conf.j2").render(ctx)
-        self.assertIn("if ($nginx_edge_allowed = 0) {", rendered)
-        self.assertIn("include /etc/nginx/bunny-realip.conf;", rendered)
-        self.assertIn("real_ip_header X-Forwarded-For;", rendered)
-        self.assertIn("real_ip_recursive on;", rendered)
-        self.assertIn("location / {\n        return 444;\n    }", rendered)
-        self.assertIn(
-            "location = /vault {\n"
-            "        return 301 https://$host/vault/;\n"
-            "    }",
-            rendered,
-        )
-        self.assertIn("location ^~ /vault/ {", rendered)
-        self.assertIn("proxy_pass http://vaultwarden_backend;", rendered)
-        self.assertNotIn("proxy_pass http://vaultwarden_backend/;", rendered)
-        self.assertIn("proxy_set_header X-Forwarded-Prefix /vault;", rendered)
-
-        # keepalive=0 preserves literal upstream without trailing slash
-        ctx["nginx_upstream_keepalive"] = 0
-        no_ka = env.get_template("vhost.conf.j2").render(ctx)
-        self.assertIn("proxy_pass http://127.0.0.1:8000;", no_ka)
-        self.assertNotIn("upstream ", no_ka)
-
-        # Verify no_log and 0600 mode on both template tasks in vhost.yml
-        vhost_tasks = yaml.safe_load(
-            (NGINX_ROLE_DIR / "tasks" / "vhost.yml").read_text(
-                encoding="utf-8"
-            )
-        )
-        template_tasks: list[dict[str, object]] = []
-        for task in vhost_tasks:
-            if "ansible.builtin.template" in task:
-                template_tasks.append(task)
-            for inner in task.get("block", []):
-                if "ansible.builtin.template" in inner:
-                    template_tasks.append(inner)
-        self.assertEqual(len(template_tasks), 2)
-        for task in template_tasks:
-            self.assertEqual(
-                task.get("no_log"),
-                "{{ (nginx_subpath | length > 0) | bool }}",
-            )
-            template_args = task["ansible.builtin.template"]
-            assert isinstance(template_args, dict)
-            self.assertEqual(template_args.get("mode"), "0600")
-
-        # Live Ansible assertion checks for valid/invalid subpath inputs
-        assert_task = vhost_tasks[0]
-        base_vars = {
-            "nginx_vhost_name": "vaultwarden",
-            "nginx_cert_domain": "origin.example.com",
-            "nginx_server_names": ["origin.example.com"],
-            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
-            "nginx_client_max_body_size": "10M",
-            "nginx_trusted_proxies": [],
-            "nginx_real_ip_header": "X-Forwarded-For",
-            "nginx_proxy_read_timeout": "",
-            "nginx_extra_location_config": [],
-            "nginx_upstream": "http://127.0.0.1:8000",
-            "nginx_upstream_keepalive": 16,
-            "nginx_subpath": "/vault",
-            "nginx_certbot_enabled": False,
-            "nginx_certbot_email": "",
-        }
-        with tempfile.TemporaryDirectory() as tmp_str:
-            pb = Path(tmp_str) / "probe.yml"
-
-            def _run(
-                overrides: dict[str, object],
-            ) -> subprocess.CompletedProcess[str]:
-                vars_map = dict(base_vars)
-                vars_map.update(overrides)
-                pb.write_text(
-                    yaml.safe_dump(
-                        [
-                            {
-                                "name": "Probe vhost assertions",
-                                "hosts": "localhost",
-                                "connection": "local",
-                                "gather_facts": False,
-                                "vars": vars_map,
-                                "tasks": [assert_task],
-                            }
-                        ]
-                    ),
-                    encoding="utf-8",
-                )
-                return subprocess.run(
-                    ["ansible-playbook", "--inventory=localhost,", str(pb)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=30,
-                )
-
-            self.assertEqual(_run({}).returncode, 0)
-
-            bad_name = _run({"nginx_vhost_name": "bad_name"})
-            self.assertNotEqual(bad_name.returncode, 0)
-            self.assertIn(
-                "Invalid nginx_vhost_name",
-                bad_name.stdout + bad_name.stderr,
-            )
-
-            for bad_sub, expected_msg in (
-                ("no-slash", "Invalid nginx_subpath"),
-                ("/trailing/", "Invalid nginx_subpath"),
-                ("/a/../b", "must not contain '..'"),
-                ("/bad;subpath", "Invalid nginx_subpath"),
-            ):
-                res = _run({"nginx_subpath": bad_sub})
-                out = res.stdout + res.stderr
-                self.assertNotEqual(res.returncode, 0)
-                self.assertIn(expected_msg, out)
-                self.assertNotIn(bad_sub, out)
-
-            bad_combo = _run(
-                {
-                    "nginx_subpath": "/secret-mcp",
-                    "nginx_upstream": "http://127.0.0.1:9000/mcp",
-                }
-            )
-            combo_out = bad_combo.stdout + bad_combo.stderr
-            self.assertNotEqual(bad_combo.returncode, 0)
-            self.assertIn("nginx_upstream must not include a path", combo_out)
-            self.assertNotIn("/secret-mcp", combo_out)
-
-            bad_upstream = _run({"nginx_upstream": "no-scheme"})
-            up_out = bad_upstream.stdout + bad_upstream.stderr
-            self.assertNotEqual(bad_upstream.returncode, 0)
-            self.assertIn("Invalid nginx_upstream", up_out)
-            self.assertNotIn("list object has no element", up_out)
-
-            bad_names = _run({"nginx_server_names": "origin.example.com"})
-            self.assertNotEqual(bad_names.returncode, 0)
-            self.assertIn(
-                "Invalid nginx_server_names",
-                bad_names.stdout + bad_names.stderr,
-            )
-
-            bad_email = _run(
-                {"nginx_certbot_enabled": True, "nginx_certbot_email": ""}
-            )
-            self.assertNotEqual(bad_email.returncode, 0)
-            self.assertIn(
-                "Invalid nginx_certbot_email",
-                bad_email.stdout + bad_email.stderr,
-            )
 
     def test_backup_systemd_units_ordering_and_hardening(self) -> None:
         for name in ("vaultwarden-backup.service", "vaultwarden-backup.timer"):
@@ -525,7 +146,7 @@ class TestVaultwardenRole(unittest.TestCase):
                 text.endswith("\n") and not text.endswith("\n\n"),
                 msg=f"{name} must end with single trailing newline",
             )
-            sections = _parse_unit_sections(path)
+            sections = parse_unit_sections(path)
             for section, entries in sections.items():
                 keys = [k for k, _ in entries]
                 self.assertEqual(
@@ -534,7 +155,7 @@ class TestVaultwardenRole(unittest.TestCase):
                     msg=f"{name} [{section}] keys are not sorted",
                 )
 
-        svc = _parse_unit_sections(FILES_DIR / "vaultwarden-backup.service")
+        svc = parse_unit_sections(FILES_DIR / "vaultwarden-backup.service")
         unit_map = dict(svc["Unit"])
         svc_map = dict(svc["Service"])
         self.assertEqual(
@@ -577,153 +198,8 @@ class TestVaultwardenRole(unittest.TestCase):
         self.assertNotIn("ProcSubset", dropin)
         self.assertIn("ProtectProc=invisible", dropin)
 
-    def test_bootstrap_uses_guarded_nginx_actions_without_flush(self) -> None:
-        vhost_path = NGINX_ROLE_DIR / "tasks" / "vhost.yml"
-        with vhost_path.open(encoding="utf-8") as handle:
-            tasks = yaml.safe_load(handle)
-        assert isinstance(tasks, list)
-        blocks = [
-            t["block"]
-            for t in tasks
-            if isinstance(t, dict) and "block" in t
-        ]
-        self.assertEqual(len(blocks), 1)
-        block = blocks[0]
-
-        self.assertFalse(
-            any(
-                t.get("ansible.builtin.meta") == "flush_handlers"
-                for t in block
-            ),
-            msg="ACME bootstrap block must not use meta: flush_handlers",
-        )
-
-        tmpl_idx, tmpl_task = next(
-            (i, t)
-            for i, t in enumerate(block)
-            if isinstance(t.get("ansible.builtin.template"), dict)
-        )
-        self.assertEqual(tmpl_task.get("register"), "_acme_vhost_template")
-        self.assertNotIn("notify", tmpl_task)
-
-        validate_idx = next(
-            i
-            for i, t in enumerate(block)
-            if t.get("ansible.builtin.command", {}).get("argv")
-            == ["nginx", "-t"]
-        )
-        start_idx, start_task = next(
-            (i, t)
-            for i, t in enumerate(block)
-            if t.get("ansible.builtin.systemd_service", {}).get("name")
-            == "nginx.service"
-            and t.get("ansible.builtin.systemd_service", {}).get("state")
-            == "started"
-        )
-        self.assertEqual(start_task.get("register"), "_acme_nginx_start")
-
-        reload_idx, reload_task = next(
-            (i, t)
-            for i, t in enumerate(block)
-            if t.get("ansible.builtin.systemd_service", {}).get("name")
-            == "nginx.service"
-            and t.get("ansible.builtin.systemd_service", {}).get("state")
-            == "reloaded"
-        )
-        reload_when = str(reload_task.get("when", ""))
-        self.assertIn("_acme_vhost_template.changed", reload_when)
-        self.assertIn("not _acme_nginx_start.changed", reload_when)
-        self.assertIn("_nginx_gcm_group", reload_when)
-
-        restart_idx, restart_task = next(
-            (i, t)
-            for i, t in enumerate(block)
-            if t.get("ansible.builtin.systemd_service", {}).get("name")
-            == "nginx.service"
-            and t.get("ansible.builtin.systemd_service", {}).get("state")
-            == "restarted"
-        )
-        self.assertEqual(
-            restart_task.get("register"), "_acme_nginx_group_restart"
-        )
-        restart_when = str(restart_task.get("when", ""))
-        self.assertIn("_nginx_gcm_group", restart_when)
-        self.assertIn("not _acme_nginx_start.changed", restart_when)
-
-        self.assertLess(tmpl_idx, validate_idx)
-        self.assertLess(validate_idx, start_idx)
-        self.assertLess(start_idx, reload_idx)
-        self.assertLess(reload_idx, restart_idx)
-
-        base_path = NGINX_ROLE_DIR / "tasks" / "base.yml"
-        with base_path.open(encoding="utf-8") as handle:
-            base_tasks = yaml.safe_load(handle)
-        assert isinstance(base_tasks, list)
-        self.assertFalse(
-            any(
-                isinstance(t, dict)
-                and t.get("ansible.builtin.meta") == "flush_handlers"
-                for t in base_tasks
-            ),
-            msg="roles/nginx/tasks/base.yml must not use meta: flush_handlers",
-        )
-        daemon_reloads = [
-            t
-            for t in base_tasks
-            if isinstance(t, dict)
-            and t.get("ansible.builtin.systemd_service", {}).get(
-                "daemon_reload"
-            )
-            is True
-        ]
-        self.assertEqual(len(daemon_reloads), 1)
-        self.assertIn("systemd_is_booted", str(daemon_reloads[0].get("when")))
-        self.assertIn(
-            "_nginx_edge_units.changed", str(daemon_reloads[0].get("when"))
-        )
-
-    def test_no_conditional_flush_handlers_in_roles(self) -> None:
-        roles_dir = REPO_ROOT / "roles"
-        violations: list[str] = []
-
-        def _walk(
-            items: object, path: Path, inherited_when: bool
-        ) -> None:
-            if not isinstance(items, list):
-                return
-            for task in items:
-                if not isinstance(task, dict):
-                    continue
-                has_when = inherited_when or ("when" in task)
-                meta_val = task.get(
-                    "ansible.builtin.meta", task.get("meta")
-                )
-                if meta_val == "flush_handlers" and has_when:
-                    violations.append(
-                        f"{path.relative_to(REPO_ROOT)}: {task.get('name')}"
-                    )
-                for key in ("block", "rescue", "always"):
-                    if key in task:
-                        _walk(task[key], path, has_when)
-
-        for yml_path in sorted(roles_dir.glob("*/tasks/*.yml")):
-            with yml_path.open(encoding="utf-8") as handle:
-                loaded = yaml.safe_load(handle)
-            _walk(loaded, yml_path, inherited_when=False)
-
-        self.assertEqual(
-            violations,
-            [],
-            msg=(
-                "meta: flush_handlers must not carry a when: clause "
-                f"(direct or enclosing block): {violations}"
-            ),
-        )
-
     def test_vaultwarden_includes_shared_nginx_role(self) -> None:
-        cfg_path = ROLE_DIR / "tasks" / "configure.yml"
-        with cfg_path.open(encoding="utf-8") as handle:
-            tasks = yaml.safe_load(handle)
+        tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(tasks, list)
         includes = [
             t["ansible.builtin.include_role"]
@@ -1123,9 +599,7 @@ class TestVaultwardenRole(unittest.TestCase):
             self.assertIn("backup.env:3", bad_eq_res.stderr)
 
     def test_configure_no_log_and_assertions(self) -> None:
-        cfg_tasks = yaml.safe_load(
-            (ROLE_DIR / "tasks" / "configure.yml").read_text(encoding="utf-8")
-        )
+        cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(cfg_tasks, list)
         render_tasks = [
             t
@@ -1151,79 +625,66 @@ class TestVaultwardenRole(unittest.TestCase):
             ),
             "vaultwarden_extra_env": {"SMTP_PORT": "587"},
         }
-        with tempfile.TemporaryDirectory() as tmp_str:
-            pb = Path(tmp_str) / "probe.yml"
-
-            def _run(overrides: dict[str, object]) -> int:
-                vars_map = dict(base_vars)
-                vars_map.update(overrides)
-                pb.write_text(
-                    yaml.safe_dump(
-                        [
-                            {
-                                "name": "Probe configure.yml assertions",
-                                "hosts": "localhost",
-                                "connection": "local",
-                                "gather_facts": False,
-                                "vars": vars_map,
-                                "tasks": [assert_task],
-                            }
-                        ]
+        cases = (
+            ProbeCase("valid_default", {}, expect_pass=True),
+            ProbeCase(
+                "valid_port_and_subpath",
+                {
+                    "vaultwarden_domain": (
+                        "https://vault.example.com:8443/secret"
                     ),
-                    encoding="utf-8",
-                )
-                res = subprocess.run(
-                    ["ansible-playbook", "--inventory=localhost,", str(pb)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=30,
-                )
-                return res.returncode
-
-            self.assertEqual(_run({}), 0)
-            self.assertEqual(
-                _run(
-                    {
-                        "vaultwarden_domain": (
-                            "https://vault.example.com:8443/secret"
-                        ),
-                        "vaultwarden_subpath": "/secret",
-                    }
-                ),
-                0,
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_domain": "http://vault.example.com"}), 0
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_origin_domain": "-bad.example.com"}), 0
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_subpath": "/mismatch"}), 0
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_extra_env": {"bad_key": "1"}}), 0
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_extra_env": {"GOOD_KEY": "a\nb"}}), 0
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_certbot_email": ""}), 0
-            )
-            self.assertNotEqual(
-                _run({"vaultwarden_certbot_email": "-bad@example.com"}), 0
-            )
+                    "vaultwarden_subpath": "/secret",
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "http_domain_rejected",
+                {"vaultwarden_domain": "http://vault.example.com"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "leading_dash_origin_rejected",
+                {"vaultwarden_origin_domain": "-bad.example.com"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "mismatched_subpath_rejected",
+                {"vaultwarden_subpath": "/mismatch"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "lowercase_extra_env_key_rejected",
+                {"vaultwarden_extra_env": {"bad_key": "1"}},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "multiline_extra_env_value_rejected",
+                {"vaultwarden_extra_env": {"GOOD_KEY": "a\nb"}},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "empty_certbot_email_rejected",
+                {"vaultwarden_certbot_email": ""},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "leading_dash_certbot_email_rejected",
+                {"vaultwarden_certbot_email": "-bad@example.com"},
+                expect_pass=False,
+            ),
+        )
+        run_assertion_probe_batch(
+            self,
+            tasks=[assert_task],
+            base_vars=base_vars,
+            cases=cases,
+        )
 
     def test_configure_public_host_extraction_and_vhost_compat(self) -> None:
-        cfg_tasks = yaml.safe_load(
-            (ROLE_DIR / "tasks" / "configure.yml").read_text(encoding="utf-8")
-        )
-        vhost_tasks = yaml.safe_load(
-            (NGINX_ROLE_DIR / "tasks" / "vhost.yml").read_text(
-                encoding="utf-8"
-            )
-        )
+        cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
+        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
+        assert isinstance(cfg_tasks, list)
+        assert isinstance(vhost_tasks, list)
         derive_task = next(
             t
             for t in cfg_tasks
@@ -1232,79 +693,63 @@ class TestVaultwardenRole(unittest.TestCase):
             == "Derive public hostname from vaultwarden_domain"
         )
         vhost_assert_task = vhost_tasks[0]
-
-        with tempfile.TemporaryDirectory() as tmp_str:
-            pb = Path(tmp_str) / "probe.yml"
-            for domain, subpath in (
-                ("https://vault.example.com", ""),
-                ("https://vault.example.com:8443/secret", "/secret"),
-            ):
-                pb.write_text(
-                    yaml.safe_dump(
-                        [
-                            {
-                                "name": "Probe public host and vhost assert",
-                                "hosts": "localhost",
-                                "connection": "local",
-                                "gather_facts": False,
-                                "vars": {
-                                    "vaultwarden_domain": domain,
-                                    "vaultwarden_origin_domain": (
-                                        "origin.example.com"
-                                    ),
-                                    "nginx_vhost_name": "vaultwarden",
-                                    "nginx_cert_domain": "origin.example.com",
-                                    "nginx_server_names": (
-                                        "{{ [vaultwarden_origin_domain, "
-                                        "_vaultwarden_public_host] | unique }}"
-                                    ),
-                                    "nginx_certbot_webroot": (
-                                        "/var/lib/certbot/webroot"
-                                    ),
-                                    "nginx_client_max_body_size": "525M",
-                                    "nginx_trusted_proxies": [],
-                                    "nginx_real_ip_header": "X-Forwarded-For",
-                                    "nginx_proxy_read_timeout": "",
-                                    "nginx_extra_location_config": [],
-                                    "nginx_upstream": "http://127.0.0.1:8000",
-                                    "nginx_upstream_keepalive": 16,
-                                    "nginx_subpath": subpath,
-                                    "nginx_certbot_enabled": False,
-                                    "nginx_certbot_email": "",
-                                },
-                                "tasks": [
-                                    derive_task,
-                                    {
-                                        "name": "Verify extracted hostname",
-                                        "ansible.builtin.assert": {
-                                            "that": [
-                                                "_vaultwarden_public_host == "
-                                                "'vault.example.com'"
-                                            ]
-                                        },
-                                    },
-                                    vhost_assert_task,
-                                ],
-                            }
-                        ]
+        base_vars = {
+            "vaultwarden_origin_domain": "origin.example.com",
+            "nginx_vhost_name": "vaultwarden",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": (
+                "{{ [vaultwarden_origin_domain, "
+                "_vaultwarden_public_host] | unique }}"
+            ),
+            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
+            "nginx_client_max_body_size": "525M",
+            "nginx_trusted_proxies": [],
+            "nginx_real_ip_header": "X-Forwarded-For",
+            "nginx_proxy_read_timeout": "",
+            "nginx_extra_location_config": [],
+            "nginx_upstream": "http://127.0.0.1:8000",
+            "nginx_upstream_keepalive": 16,
+            "nginx_certbot_enabled": False,
+            "nginx_certbot_email": "",
+        }
+        tasks = [
+            derive_task,
+            {
+                "name": "Verify extracted hostname",
+                "ansible.builtin.assert": {
+                    "that": [
+                        "_vaultwarden_public_host == 'vault.example.com'"
+                    ]
+                },
+            },
+            vhost_assert_task,
+        ]
+        cases = (
+            ProbeCase(
+                "root_domain",
+                {
+                    "vaultwarden_domain": "https://vault.example.com",
+                    "nginx_subpath": "",
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "port_and_subpath_domain",
+                {
+                    "vaultwarden_domain": (
+                        "https://vault.example.com:8443/secret"
                     ),
-                    encoding="utf-8",
-                )
-                res = subprocess.run(
-                    ["ansible-playbook", "--inventory=localhost,", str(pb)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=30,
-                )
-                self.assertEqual(
-                    res.returncode,
-                    0,
-                    msg=(
-                        f"domain={domain}\n"
-                        f"stdout={res.stdout}\nstderr={res.stderr}"
-                    ),
-                )
+                    "nginx_subpath": "/secret",
+                },
+                expect_pass=True,
+            ),
+        )
+        run_assertion_probe_batch(
+            self,
+            tasks=tasks,
+            base_vars=base_vars,
+            cases=cases,
+        )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""Unit and offline integration tests for shared roles/nginx vhosts."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+from tests.ansible_test_helpers import (
+    ProbeCase,
+    load_yaml,
+    make_jinja_env,
+    run_assertion_probe_batch,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+NGINX_ROLE_DIR = REPO_ROOT / "roles" / "nginx"
+NGINX_DEFAULTS_PATH = NGINX_ROLE_DIR / "defaults" / "main.yml"
+NGINX_TEMPLATES_DIR = NGINX_ROLE_DIR / "templates"
+
+
+class TestNginxVhostRole(unittest.TestCase):
+    """Tests for shared roles/nginx configuration, vhost template, and tasks."""
+
+    def test_shared_nginx_conf_catch_all(self) -> None:
+        conf = (NGINX_ROLE_DIR / "files" / "nginx.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("worker_connections 1024;", conf)
+        self.assertIn("listen 80 default_server;", conf)
+        self.assertIn("return 444;", conf)
+        self.assertIn("listen 443 ssl default_server;", conf)
+        self.assertIn("ssl_reject_handshake on;", conf)
+        self.assertEqual(conf.count("return 444;"), 2)
+        self.assertIn("ssl_protocols TLSv1.2 TLSv1.3;", conf)
+        self.assertIn("ssl_session_cache shared:SSL:10m;", conf)
+        self.assertIn("gzip on;", conf)
+        self.assertIn("gzip_proxied any;", conf)
+        self.assertIn("'' '';", conf)
+        self.assertIn("geo $realip_remote_addr $nginx_edge_allowed {", conf)
+        self.assertIn("include /etc/nginx/edge-allowlist-geo.conf;", conf)
+        self.assertIn("include /etc/nginx/conf.d/*.conf;", conf)
+
+    def test_nginx_vhost_template_modes_and_multi_host(self) -> None:
+        env = make_jinja_env(NGINX_TEMPLATES_DIR)
+        base_ctx = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(base_ctx, dict)
+        ctx = dict(base_ctx)
+        ctx.update(
+            {
+                "nginx_vhost_name": "vaultwarden",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": [
+                    "origin.example.com",
+                    "vault.example.com",
+                    "origin.example.com",
+                ],
+                "nginx_upstream": "http://127.0.0.1:8000",
+                "nginx_client_max_body_size": "525M",
+                "nginx_trusted_proxies": ["10.0.0.0/8", "192.0.2.1"],
+            }
+        )
+
+        ctx["_nginx_tls_ready"] = False
+        bootstrap = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("listen 80;", bootstrap)
+        self.assertNotIn("default_server", bootstrap)
+        self.assertIn(
+            "server_name origin.example.com vault.example.com;",
+            bootstrap,
+        )
+        self.assertIn("/.well-known/acme-challenge/", bootstrap)
+        self.assertIn("return 404;", bootstrap)
+        self.assertNotIn("listen 443", bootstrap)
+        self.assertNotIn("ssl_certificate", bootstrap)
+
+        ctx["_nginx_tls_ready"] = True
+        tls = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("return 301 https://$host$request_uri;", tls)
+        self.assertIn("listen 443 ssl;", tls)
+        self.assertNotIn("default_server", tls)
+        self.assertIn("http2 on;", tls)
+        self.assertIn(
+            "/etc/letsencrypt/live/origin.example.com/fullchain.pem",
+            tls,
+        )
+        self.assertIn(
+            'add_header Strict-Transport-Security "max-age=31536000" always;',
+            tls,
+        )
+        self.assertNotIn("ssl_session_cache", tls)
+        self.assertIn("upstream vaultwarden_backend {", tls)
+        self.assertIn("server 127.0.0.1:8000;", tls)
+        self.assertIn("keepalive 16;", tls)
+        self.assertIn("proxy_pass http://vaultwarden_backend;", tls)
+        self.assertNotIn("proxy_ssl_name", tls)
+        self.assertIn("proxy_set_header Upgrade $http_upgrade;", tls)
+        self.assertIn("proxy_set_header Connection $connection_upgrade;", tls)
+        self.assertIn("proxy_set_header Host $host;", tls)
+        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", tls)
+        self.assertNotIn("$proxy_add_x_forwarded_for", tls)
+        self.assertIn("set_real_ip_from 10.0.0.0/8;", tls)
+        self.assertIn("set_real_ip_from 192.0.2.1;", tls)
+        self.assertIn("real_ip_header X-Forwarded-For;", tls)
+        self.assertIn("real_ip_recursive on;", tls)
+        self.assertNotIn("proxy_buffering off;", tls)
+
+        ctx["nginx_proxy_buffering"] = False
+        ctx["nginx_proxy_request_buffering"] = False
+        ctx["nginx_extra_location_config"] = ["proxy_set_header X-Test 1;"]
+        sse = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("gzip off;", sse)
+        self.assertIn("proxy_buffering off;", sse)
+        self.assertIn("proxy_request_buffering off;", sse)
+        self.assertIn("proxy_read_timeout 3600s;", sse)
+        self.assertIn("proxy_send_timeout 3600s;", sse)
+        self.assertIn("proxy_set_header X-Test 1;", sse)
+
+        ctx["nginx_vhost_name"] = "mail-mcp"
+        ctx["nginx_upstream"] = "http://127.0.0.1:9000/mcp"
+        mcp = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("upstream mail_mcp_backend {", mcp)
+        self.assertIn("server 127.0.0.1:9000;", mcp)
+        self.assertIn("proxy_pass http://mail_mcp_backend/mcp;", mcp)
+
+        ctx["nginx_vhost_name"] = "secure-app"
+        ctx["nginx_upstream"] = "https://backend.internal"
+        ctx["nginx_real_ip_header"] = "x-forwarded-for"
+        https_up = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("server backend.internal:443;", https_up)
+        self.assertIn("proxy_pass https://secure_app_backend;", https_up)
+        self.assertIn("proxy_ssl_verify on;", https_up)
+        self.assertIn("proxy_ssl_server_name on;", https_up)
+        self.assertIn("proxy_ssl_name backend.internal;", https_up)
+        self.assertIn("real_ip_recursive on;", https_up)
+
+        ctx["nginx_upstream"] = "https://backend.internal:8443"
+        https_port = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("server backend.internal:8443;", https_port)
+        self.assertIn("proxy_ssl_name backend.internal;", https_port)
+
+        ctx["nginx_upstream"] = "https://[2001:db8::1]:8443"
+        https_v6_port = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("server [2001:db8::1]:8443;", https_v6_port)
+        self.assertIn("proxy_ssl_name 2001:db8::1;", https_v6_port)
+
+        ctx["nginx_upstream"] = "https://[2001:db8::1]"
+        https_v6 = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("server [2001:db8::1]:443;", https_v6)
+        self.assertIn("proxy_ssl_name 2001:db8::1;", https_v6)
+
+    def test_nginx_vhost_subpath_edge_only_and_validation(self) -> None:
+        env = make_jinja_env(NGINX_TEMPLATES_DIR)
+        raw_defaults = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(raw_defaults, dict)
+        base_ctx = dict(raw_defaults)
+        base_ctx.update(
+            {
+                "nginx_vhost_name": "vaultwarden",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": ["origin.example.com"],
+                "nginx_upstream": "http://127.0.0.1:8000",
+                "_nginx_tls_ready": True,
+            }
+        )
+
+        # End-to-end subpath + Bunny CDN edge-only enforcement
+        ctx = dict(base_ctx)
+        ctx.update(
+            {
+                "nginx_subpath": "/vault",
+                "nginx_bunny_cdn_enabled": True,
+                "nginx_allow_edge_only": True,
+            }
+        )
+        rendered = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("if ($nginx_edge_allowed = 0) {", rendered)
+        self.assertIn("include /etc/nginx/bunny-realip.conf;", rendered)
+        self.assertIn("real_ip_header X-Forwarded-For;", rendered)
+        self.assertIn("real_ip_recursive on;", rendered)
+        self.assertIn("location / {\n        return 444;\n    }", rendered)
+        self.assertIn(
+            "location = /vault {\n"
+            "        return 301 https://$host/vault/;\n"
+            "    }",
+            rendered,
+        )
+        self.assertIn("location ^~ /vault/ {", rendered)
+        self.assertIn("proxy_pass http://vaultwarden_backend;", rendered)
+        self.assertNotIn("proxy_pass http://vaultwarden_backend/;", rendered)
+        self.assertIn("proxy_set_header X-Forwarded-Prefix /vault;", rendered)
+
+        # keepalive=0 preserves literal upstream without trailing slash
+        ctx["nginx_upstream_keepalive"] = 0
+        no_ka = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("proxy_pass http://127.0.0.1:8000;", no_ka)
+        self.assertNotIn("upstream ", no_ka)
+
+        # Verify no_log and 0600 mode on both template tasks in vhost.yml
+        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
+        assert isinstance(vhost_tasks, list)
+        template_tasks: list[dict[str, object]] = []
+        for task in vhost_tasks:
+            if "ansible.builtin.template" in task:
+                template_tasks.append(task)
+            for inner in task.get("block", []):
+                if "ansible.builtin.template" in inner:
+                    template_tasks.append(inner)
+        self.assertEqual(len(template_tasks), 2)
+        for task in template_tasks:
+            self.assertEqual(
+                task.get("no_log"),
+                "{{ (nginx_subpath | length > 0) | bool }}",
+            )
+            template_args = task["ansible.builtin.template"]
+            assert isinstance(template_args, dict)
+            self.assertEqual(template_args.get("mode"), "0600")
+
+        # Live Ansible assertion checks for valid/invalid subpath inputs
+        assert_task = vhost_tasks[0]
+        base_vars = {
+            "nginx_vhost_name": "vaultwarden",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": ["origin.example.com"],
+            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
+            "nginx_client_max_body_size": "10M",
+            "nginx_trusted_proxies": [],
+            "nginx_real_ip_header": "X-Forwarded-For",
+            "nginx_proxy_read_timeout": "",
+            "nginx_extra_location_config": [],
+            "nginx_upstream": "http://127.0.0.1:8000",
+            "nginx_upstream_keepalive": 16,
+            "nginx_subpath": "/vault",
+            "nginx_certbot_enabled": False,
+            "nginx_certbot_email": "",
+        }
+        redacted_subpaths = (
+            ("subpath_no_slash", "no-slash", "Invalid nginx_subpath"),
+            ("subpath_trailing", "/trailing/", "Invalid nginx_subpath"),
+            ("subpath_traversal", "/a/../b", "must not contain '..'"),
+            ("subpath_semicolon", "/bad;subpath", "Invalid nginx_subpath"),
+        )
+        cases = [
+            ProbeCase("valid_subpath", {}, expect_pass=True),
+            ProbeCase(
+                "bad_vhost_name",
+                {"nginx_vhost_name": "bad_name"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_vhost_name",),
+            ),
+            *(
+                ProbeCase(
+                    case_name,
+                    {"nginx_subpath": bad_sub},
+                    expect_pass=False,
+                    expected_errors=(expected_msg,),
+                    forbidden_errors=(bad_sub,),
+                )
+                for case_name, bad_sub, expected_msg in redacted_subpaths
+            ),
+            ProbeCase(
+                "subpath_with_upstream_path",
+                {
+                    "nginx_subpath": "/secret-mcp",
+                    "nginx_upstream": "http://127.0.0.1:9000/mcp",
+                },
+                expect_pass=False,
+                expected_errors=("nginx_upstream must not include a path",),
+                forbidden_errors=("/secret-mcp",),
+            ),
+            ProbeCase(
+                "bad_upstream_no_scheme",
+                {"nginx_upstream": "no-scheme"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+                forbidden_errors=("list object has no element",),
+            ),
+            ProbeCase(
+                "bad_server_names_string",
+                {"nginx_server_names": "origin.example.com"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_server_names",),
+            ),
+            ProbeCase(
+                "missing_certbot_email",
+                {"nginx_certbot_enabled": True, "nginx_certbot_email": ""},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_certbot_email",),
+            ),
+        ]
+        batch = run_assertion_probe_batch(
+            self,
+            tasks=[assert_task],
+            base_vars=base_vars,
+            cases=cases,
+        )
+        combined = batch.combined_output
+        for _, bad_sub, _ in redacted_subpaths:
+            self.assertNotIn(bad_sub, combined)
+        self.assertNotIn("/secret-mcp", combined)
+        self.assertNotIn("list object has no element", combined)
+
+    def test_bootstrap_uses_guarded_nginx_actions_without_flush(self) -> None:
+        tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
+        assert isinstance(tasks, list)
+        blocks = [
+            t["block"]
+            for t in tasks
+            if isinstance(t, dict) and "block" in t
+        ]
+        self.assertEqual(len(blocks), 1)
+        block = blocks[0]
+
+        self.assertFalse(
+            any(
+                t.get("ansible.builtin.meta") == "flush_handlers"
+                for t in block
+            ),
+            msg="ACME bootstrap block must not use meta: flush_handlers",
+        )
+
+        tmpl_idx, tmpl_task = next(
+            (i, t)
+            for i, t in enumerate(block)
+            if isinstance(t.get("ansible.builtin.template"), dict)
+        )
+        self.assertEqual(tmpl_task.get("register"), "_acme_vhost_template")
+        self.assertNotIn("notify", tmpl_task)
+
+        validate_idx = next(
+            i
+            for i, t in enumerate(block)
+            if t.get("ansible.builtin.command", {}).get("argv")
+            == ["nginx", "-t"]
+        )
+        start_idx, start_task = next(
+            (i, t)
+            for i, t in enumerate(block)
+            if t.get("ansible.builtin.systemd_service", {}).get("name")
+            == "nginx.service"
+            and t.get("ansible.builtin.systemd_service", {}).get("state")
+            == "started"
+        )
+        self.assertEqual(start_task.get("register"), "_acme_nginx_start")
+
+        reload_idx, reload_task = next(
+            (i, t)
+            for i, t in enumerate(block)
+            if t.get("ansible.builtin.systemd_service", {}).get("name")
+            == "nginx.service"
+            and t.get("ansible.builtin.systemd_service", {}).get("state")
+            == "reloaded"
+        )
+        reload_when = str(reload_task.get("when", ""))
+        self.assertIn("_acme_vhost_template.changed", reload_when)
+        self.assertIn("not _acme_nginx_start.changed", reload_when)
+        self.assertIn("_nginx_gcm_group", reload_when)
+
+        restart_idx, restart_task = next(
+            (i, t)
+            for i, t in enumerate(block)
+            if t.get("ansible.builtin.systemd_service", {}).get("name")
+            == "nginx.service"
+            and t.get("ansible.builtin.systemd_service", {}).get("state")
+            == "restarted"
+        )
+        self.assertEqual(
+            restart_task.get("register"), "_acme_nginx_group_restart"
+        )
+        restart_when = str(restart_task.get("when", ""))
+        self.assertIn("_nginx_gcm_group", restart_when)
+        self.assertIn("not _acme_nginx_start.changed", restart_when)
+
+        self.assertLess(tmpl_idx, validate_idx)
+        self.assertLess(validate_idx, start_idx)
+        self.assertLess(start_idx, reload_idx)
+        self.assertLess(reload_idx, restart_idx)
+
+        base_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "base.yml")
+        assert isinstance(base_tasks, list)
+        self.assertFalse(
+            any(
+                isinstance(t, dict)
+                and t.get("ansible.builtin.meta") == "flush_handlers"
+                for t in base_tasks
+            ),
+            msg="roles/nginx/tasks/base.yml must not use meta: flush_handlers",
+        )
+        daemon_reloads = [
+            t
+            for t in base_tasks
+            if isinstance(t, dict)
+            and t.get("ansible.builtin.systemd_service", {}).get(
+                "daemon_reload"
+            )
+            is True
+        ]
+        self.assertEqual(len(daemon_reloads), 1)
+        self.assertIn("systemd_is_booted", str(daemon_reloads[0].get("when")))
+        self.assertIn(
+            "_nginx_edge_units.changed", str(daemon_reloads[0].get("when"))
+        )
+
+    def test_no_conditional_flush_handlers_in_roles(self) -> None:
+        roles_dir = REPO_ROOT / "roles"
+        violations: list[str] = []
+
+        def _walk(
+            items: object, path: Path, inherited_when: bool
+        ) -> None:
+            if not isinstance(items, list):
+                return
+            for task in items:
+                if not isinstance(task, dict):
+                    continue
+                has_when = inherited_when or ("when" in task)
+                meta_val = task.get(
+                    "ansible.builtin.meta", task.get("meta")
+                )
+                if meta_val == "flush_handlers" and has_when:
+                    violations.append(
+                        f"{path.relative_to(REPO_ROOT)}: {task.get('name')}"
+                    )
+                for key in ("block", "rescue", "always"):
+                    if key in task:
+                        _walk(task[key], path, has_when)
+
+        for yml_path in sorted(roles_dir.glob("*/tasks/*.yml")):
+            _walk(load_yaml(yml_path), yml_path, inherited_when=False)
+
+        self.assertEqual(
+            violations,
+            [],
+            msg=(
+                "meta: flush_handlers must not carry a when: clause "
+                f"(direct or enclosing block): {violations}"
+            ),
+        )
+
+    def test_nginx_unix_upstream_and_location_path_rendering(self) -> None:
+        env = make_jinja_env(NGINX_TEMPLATES_DIR)
+        base_ctx = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(base_ctx, dict)
+        ctx = dict(base_ctx)
+        ctx.update(
+            {
+                "nginx_vhost_name": "gcm-control",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": [
+                    "origin.example.com",
+                    "gcm.example.com",
+                ],
+                "nginx_upstream": "http://unix:/run/gcm-control/control.sock",
+                "nginx_location_path": "/v1/",
+                "nginx_client_max_body_size": "64k",
+                "nginx_proxy_buffering": False,
+                "nginx_allow_edge_only": False,
+                "_nginx_tls_ready": True,
+            }
+        )
+        rendered = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertIn("upstream gcm_control_backend {", rendered)
+        self.assertIn("server unix:/run/gcm-control/control.sock;", rendered)
+        self.assertIn("keepalive 16;", rendered)
+        self.assertIn("location / {\n        return 404;\n    }", rendered)
+        self.assertIn("location ^~ /v1/ {", rendered)
+        self.assertIn("proxy_pass http://gcm_control_backend;", rendered)
+        self.assertIn("client_max_body_size 64k;", rendered)
+        self.assertIn("proxy_buffering off;", rendered)
+        self.assertIn("proxy_read_timeout 3600s;", rendered)
+        self.assertNotIn("if ($nginx_edge_allowed = 0)", rendered)
+
+        ctx["nginx_upstream_keepalive"] = 0
+        no_ka = env.get_template("vhost.conf.j2").render(ctx)
+        self.assertNotIn("upstream ", no_ka)
+        self.assertIn(
+            "proxy_pass http://unix:/run/gcm-control/control.sock;", no_ka
+        )
+
+    def test_nginx_unix_and_location_path_assertions(self) -> None:
+        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
+        assert isinstance(vhost_tasks, list)
+        assert_task = vhost_tasks[0]
+        base_vars = {
+            "nginx_vhost_name": "gcm-control",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": ["origin.example.com"],
+            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
+            "nginx_client_max_body_size": "64k",
+            "nginx_trusted_proxies": [],
+            "nginx_real_ip_header": "X-Forwarded-For",
+            "nginx_proxy_read_timeout": "",
+            "nginx_extra_location_config": [],
+            "nginx_upstream": "http://unix:/run/gcm-control/control.sock",
+            "nginx_upstream_keepalive": 16,
+            "nginx_subpath": "",
+            "nginx_location_path": "/v1/",
+            "nginx_certbot_enabled": False,
+            "nginx_certbot_email": "",
+        }
+        cases = (
+            ProbeCase("valid_unix_default", {}, expect_pass=True),
+            ProbeCase(
+                "valid_nested_location",
+                {"nginx_location_path": "/api/v1/"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "unix_traversal",
+                {"nginx_upstream": "http://unix:/run/../bad.sock"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "unix_relative",
+                {"nginx_upstream": "http://unix:relative.sock"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "unix_trailing_slash",
+                {"nginx_upstream": "http://unix:/run/dir/"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "location_root",
+                {"nginx_location_path": "/"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "location_no_trailing_slash",
+                {"nginx_location_path": "/v1"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "location_no_leading_slash",
+                {"nginx_location_path": "v1/"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "location_traversal",
+                {"nginx_location_path": "/v1/../v2/"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "location_double_slash",
+                {"nginx_location_path": "/v1//"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "subpath_and_location_exclusive",
+                {"nginx_subpath": "/sub", "nginx_location_path": "/v1/"},
+                expect_pass=False,
+            ),
+        )
+        run_assertion_probe_batch(
+            self,
+            tasks=[assert_task],
+            base_vars=base_vars,
+            cases=cases,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

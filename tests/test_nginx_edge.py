@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.ansible_test_helpers import parse_unit_sections
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 NGINX_FILES = REPO_ROOT / "roles" / "nginx" / "files"
 SCRIPT_PATH = NGINX_FILES / "update-bunny-ips.py"
@@ -28,22 +30,6 @@ def _load_module():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-
-
-def _parse_unit_sections(path: Path) -> dict[str, list[tuple[str, str]]]:
-    sections: dict[str, list[tuple[str, str]]] = {}
-    current: str | None = None
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line[0] in ("#", ";"):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            current = line[1:-1]
-            sections.setdefault(current, [])
-        elif "=" in line and current is not None:
-            key, val = line.split("=", 1)
-            sections[current].append((key.strip(), val.strip()))
-    return sections
 
 
 class TestUpdateBunnyIps(unittest.TestCase):
@@ -414,7 +400,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
                 text.endswith("\n") and not text.endswith("\n\n"),
                 msg=f"{name} must end with single trailing newline",
             )
-            sections = _parse_unit_sections(path)
+            sections = parse_unit_sections(path)
             for section, entries in sections.items():
                 keys = [k for k, _ in entries]
                 self.assertEqual(
@@ -423,13 +409,13 @@ class TestUpdateBunnyIps(unittest.TestCase):
                     msg=f"{name} [{section}] keys are not sorted",
                 )
 
-        svc = _parse_unit_sections(NGINX_FILES / "update-bunny-ips.service")
+        svc = parse_unit_sections(NGINX_FILES / "update-bunny-ips.service")
         svc_map = dict(svc["Service"])
         self.assertEqual(svc_map["CapabilityBoundingSet"], "CAP_NET_ADMIN")
         self.assertEqual(svc_map["NoNewPrivileges"], "yes")
         self.assertEqual(svc_map["ProtectSystem"], "strict")
 
-        fw = _parse_unit_sections(NGINX_FILES / "nginx-edge-firewall.service")
+        fw = parse_unit_sections(NGINX_FILES / "nginx-edge-firewall.service")
         fw_unit = dict(fw["Unit"])
         fw_svc = dict(fw["Service"])
         self.assertIn("nginx.service", fw_unit["Before"])

@@ -301,8 +301,10 @@ Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
   `update-bunny-ips.timer` and allows Bunny CDN IPs unless explicitly set to
   `false`), `nginx_firewall_extra_cidrs` (extra IPs/CIDRs allowed in both
   `nftables` and NGINX `$nginx_edge_allowed`), `nginx_allow_edge_only`
-  (per-vhost `444` unless `$nginx_edge_allowed` is `1`, and enables
-  `/etc/nginx/bunny-realip.conf`), and `nginx_extra_location_config`.
+  (per-vhost `444` unless `$nginx_edge_allowed` is `1`, and includes
+  `/etc/nginx/bunny-realip.conf` only when Bunny CDN IP sync is enabled via
+  `nginx_bunny_cdn_enabled` or `nginx_firewall_enabled` +
+  `nginx_firewall_allow_bunny`), and `nginx_extra_location_config`.
   Set `nginx_bunny_cdn_enabled` and `nginx_firewall_*` host-wide in
   `/etc/ansible/local-vars.yml` (do not override them inside individual
   roles' `include_role` calls to `base.yml`).

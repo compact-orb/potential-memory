@@ -13,6 +13,8 @@ from pathlib import Path
 
 import yaml
 
+from tests.ansible_test_helpers import load_yaml
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_PLAYBOOK_PATH = REPO_ROOT / "local.yml"
 SECURITY_DEFAULTS_PATH = (
@@ -26,11 +28,6 @@ APPARMOR_PROFILE_PATH = (
     / "verified-ansible-pull"
 )
 LOCAL_VARS_PATH = "/etc/ansible/local-vars.yml"
-
-
-def _load_yaml(path: Path) -> object:
-    with path.open(encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
 
 
 def _rewrite_local_vars_path(obj: object, replacement: str) -> object:
@@ -50,7 +47,7 @@ class TestLocalPlaybookOverrides(unittest.TestCase):
     """Tests for /etc/ansible/local-vars.yml override hook in local.yml."""
 
     def test_pre_tasks_stat_and_include_local_vars(self) -> None:
-        plays = _load_yaml(LOCAL_PLAYBOOK_PATH)
+        plays = load_yaml(LOCAL_PLAYBOOK_PATH)
         self.assertIsInstance(plays, list)
         assert isinstance(plays, list)
         self.assertEqual(len(plays), 1)
@@ -100,7 +97,7 @@ class TestLocalPlaybookOverrides(unittest.TestCase):
         )
 
     def test_ansible_pull_and_apparmor_preserve_local_vars(self) -> None:
-        tasks = _load_yaml(ANSIBLE_PULL_TASKS_PATH)
+        tasks = load_yaml(ANSIBLE_PULL_TASKS_PATH)
         self.assertIsInstance(tasks, list)
         assert isinstance(tasks, list)
 
@@ -142,7 +139,7 @@ class TestLocalPlaybookOverrides(unittest.TestCase):
             shutil.which("ansible-playbook"),
             msg="ansible-playbook is required to test local.yml overrides",
         )
-        plays = _load_yaml(LOCAL_PLAYBOOK_PATH)
+        plays = load_yaml(LOCAL_PLAYBOOK_PATH)
         assert isinstance(plays, list)
         base_play = copy.deepcopy(plays[0])
         assert isinstance(base_play, dict)
@@ -226,7 +223,7 @@ class TestLocalPlaybookOverrides(unittest.TestCase):
         return result, parsed, after_content
 
     def test_absent_local_vars_uses_role_defaults(self) -> None:
-        defaults = _load_yaml(SECURITY_DEFAULTS_PATH)
+        defaults = load_yaml(SECURITY_DEFAULTS_PATH)
         assert isinstance(defaults, dict)
         expected = defaults["sudo_ssh_authorized_keys"]
 

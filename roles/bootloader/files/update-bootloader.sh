@@ -28,6 +28,11 @@ EOF
 while (( $# > 0 )); do
     case "${1}" in
         -h|--help)
+            if (( $# > 1 )); then
+                printf 'ERROR: Unexpected argument: %s\n' "${2}" >&2
+                usage >&2
+                exit 2
+            fi
             usage
             exit 0
             ;;

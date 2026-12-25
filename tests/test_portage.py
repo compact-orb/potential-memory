@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 
 import jinja2
-import yaml
+
+from tests.ansible_test_helpers import load_yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PORTAGE_ROLE = REPO_ROOT / "roles" / "portage"
@@ -21,11 +22,6 @@ SCRIPT_PATH = PORTAGE_ROLE / "files" / "trust-binpkg-key.sh"
 BINPKG_KEY_PATH = PORTAGE_ROLE / "files" / "binpkg.asc"
 DEFAULTS_PATH = PORTAGE_ROLE / "defaults" / "main.yml"
 TASKS_PATH = PORTAGE_ROLE / "tasks" / "main.yml"
-
-
-def _load_yaml(path: Path) -> object:
-    with path.open(encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
 
 
 def _find_copy_task_content(tasks: list[dict[str, object]], dest: str) -> str:
@@ -135,6 +131,15 @@ class TestTrustBinpkgKey(unittest.TestCase):
         self.assertIn("Usage: trust-binpkg-key.sh", res.stdout)
         self.assertIn("--homedir=DIR", res.stdout)
         self.assertIn("--key-file=PATH", res.stdout)
+
+    def test_help_with_trailing_arguments_exits_two(self) -> None:
+        for args in (["--help", "--extra"], ["-h", "extra"]):
+            with self.subTest(args=args):
+                res = self._run_script(args)
+                self.assertEqual(res.returncode, 2)
+                self.assertEqual(res.stdout, "")
+                self.assertIn("Unexpected argument", res.stderr)
+                self.assertIn("Usage: trust-binpkg-key.sh", res.stderr)
 
     def test_unknown_argument_exits_two(self) -> None:
         res = self._run_script(["--bogus"])
@@ -323,7 +328,38 @@ class TestTrustBinpkgKey(unittest.TestCase):
             ],
             extra_path=self.mock_bin,
         )
-        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stdout, "")
+        self.assertIn("gpg:", res.stderr)
+        self.assertIn("Failed to import OpenPGP key", res.stderr)
+        log_text = log_file.read_text(encoding="utf-8")
+        self.assertIn(
+            f"--homedir {self.gnupg_dir} --kill all",
+            log_text,
+        )
+
+    def test_gpg_import_failure_with_empty_output_exits_one(self) -> None:
+        log_file = self._install_gpgconf_spy()
+        key_file = self.tmp / "fake.asc"
+        key_file.write_text("dummy\n", encoding="utf-8")
+        gpg_mock = self.mock_bin / "gpg"
+        gpg_mock.write_text(
+            "#!/usr/bin/env bash\n"
+            "exit 2\n",
+            encoding="utf-8",
+        )
+        gpg_mock.chmod(0o755)
+
+        res = self._run_script(
+            [
+                f"--homedir={self.gnupg_dir}",
+                f"--key-file={key_file}",
+            ],
+            extra_path=self.mock_bin,
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stdout, "")
+        self.assertIn("ERROR: Failed to import OpenPGP key", res.stderr)
         log_text = log_file.read_text(encoding="utf-8")
         self.assertIn(
             f"--homedir {self.gnupg_dir} --kill all",
@@ -357,7 +393,7 @@ class TestPortageOverlays(unittest.TestCase):
     """Tests for Portage overlay defaults and mask/unmask derivation."""
 
     def test_tasks_have_no_inline_shell_or_hardcoded_overlays(self) -> None:
-        tasks = _load_yaml(TASKS_PATH)
+        tasks = load_yaml(TASKS_PATH)
         assert isinstance(tasks, list)
 
         for task in tasks:
@@ -385,8 +421,8 @@ class TestPortageOverlays(unittest.TestCase):
     def test_rendered_overlays_preserve_existing_masks_and_allowlist(
         self,
     ) -> None:
-        defaults = _load_yaml(DEFAULTS_PATH)
-        tasks = _load_yaml(TASKS_PATH)
+        defaults = load_yaml(DEFAULTS_PATH)
+        tasks = load_yaml(TASKS_PATH)
         assert isinstance(defaults, dict)
         assert isinstance(tasks, list)
 
@@ -414,7 +450,7 @@ class TestPortageOverlays(unittest.TestCase):
             "# dependencies required by config/packages/* and "
             "automatic-journey\n"
             "# profiles. Keep synchronized with\n"
-            "# fluffy-couscous/portage/install/package.unmask/overlays.\n"
+            "# fluffy-couscous/portage/stage3/package.unmask/overlays.\n"
             "\n"
             "# ::guru\n"
             "dev-libs/nanopb::guru\n"
@@ -438,8 +474,8 @@ class TestPortageOverlays(unittest.TestCase):
     def test_adding_community_overlay_in_defaults_masks_automatically(
         self,
     ) -> None:
-        defaults = _load_yaml(DEFAULTS_PATH)
-        tasks = _load_yaml(TASKS_PATH)
+        defaults = load_yaml(DEFAULTS_PATH)
+        tasks = load_yaml(TASKS_PATH)
         assert isinstance(defaults, dict)
         assert isinstance(tasks, list)
 

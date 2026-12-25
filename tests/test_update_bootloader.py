@@ -152,6 +152,20 @@ class TestUpdateBootloader(unittest.TestCase):
         self.assertIn("Usage: update-bootloader.sh", res.stdout)
         self.assertIn("ESP_BOOT_DIR", res.stdout)
 
+    def test_help_with_trailing_arguments_exits_two(self) -> None:
+        for args in (["--help", "--extra"], ["-h", "extra"]):
+            with self.subTest(args=args):
+                res = subprocess.run(
+                    [str(SCRIPT_PATH), *args],
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 2)
+                self.assertEqual(res.stdout, "")
+                self.assertIn("Unexpected argument", res.stderr)
+                self.assertIn("Usage: update-bootloader.sh", res.stderr)
+
     def test_unknown_argument_exits_two(self) -> None:
         res = subprocess.run(
             [str(SCRIPT_PATH), "--bogus"],
