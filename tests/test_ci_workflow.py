@@ -550,6 +550,27 @@ class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("update-bootlaoder.sh", result.stderr)
 
+    def test_check_systemd_units_rejects_usr_bin_nft(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _copy_systemd_units(tmp)
+            unit = (
+                tmp
+                / "roles"
+                / "nginx"
+                / "files"
+                / "nginx-edge-firewall.service"
+            )
+            content = unit.read_text(encoding="utf-8")
+            self.assertIn("/usr/sbin/nft", content)
+            unit.write_text(
+                content.replace("/usr/sbin/nft", "/usr/bin/nft"),
+                encoding="utf-8",
+            )
+            result = _run_lint_func("check_systemd_units", tmp)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("/usr/bin/nft", result.stderr)
+
     def test_check_systemd_units_passes_recursive_errors_no(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
