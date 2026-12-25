@@ -104,6 +104,7 @@
     - update-bunny-ips.service
     - update-bunny-ips.timer
     - nginx-edge-firewall.service
+  register: _nginx_edge_units
   notify: Reload systemd manager
 
 - name: Install /etc/nginx/nginx.conf
@@ -123,9 +124,12 @@
     group: root
     mode: '0755'
 
-- name: Flush handlers before managing edge firewall and timer units
-  ansible.builtin.meta: flush_handlers
-  when: systemd_is_booted
+- name: Reload systemd manager for new NGINX edge units  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - systemd_is_booted
+    - _nginx_edge_units.changed
 
 - name: Configure update-bunny-ips.timer state
   ansible.builtin.systemd_service:

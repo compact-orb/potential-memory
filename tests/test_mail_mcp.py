@@ -183,7 +183,9 @@ class TestMailMcpRole(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_str:
             pb = Path(tmp_str) / "probe.yml"
 
-            def _run(overrides: dict[str, object]) -> int:
+            def _run(
+                overrides: dict[str, object],
+            ) -> subprocess.CompletedProcess[str]:
                 vars_map = dict(base_vars)
                 vars_map.update(overrides)
                 pb.write_text(
@@ -201,35 +203,57 @@ class TestMailMcpRole(unittest.TestCase):
                     ),
                     encoding="utf-8",
                 )
-                res = subprocess.run(
+                return subprocess.run(
                     ["ansible-playbook", "--inventory=localhost,", str(pb)],
                     capture_output=True,
                     text=True,
                     check=False,
                     timeout=30,
                 )
-                return res.returncode
 
-            self.assertEqual(_run({}), 0)
+            self.assertEqual(_run({}).returncode, 0)
             self.assertEqual(
-                _run({"mail_mcp_auth_proxy_refresh_grace_period": "0"}), 0
-            )
-            self.assertEqual(
-                _run({"mail_mcp_auth_proxy_refresh_grace_period": "2m30s"}), 0
-            )
-            self.assertNotEqual(
-                _run({"mail_mcp_domain": "https://mail.example.com/sub"}), 0
-            )
-            self.assertNotEqual(
-                _run({"mail_mcp_auth_proxy_port": 8001}), 0
-            )
-            self.assertNotEqual(
-                _run({"mail_mcp_auth_proxy_refresh_grace_period": "-5s"}), 0
-            )
-            self.assertNotEqual(
-                _run({"mail_mcp_auth_proxy_trusted_proxies": ["127.0.0.1"]}),
+                _run({"mail_mcp_auth_proxy_refresh_grace_period": "0"})
+                .returncode,
                 0,
             )
+            self.assertEqual(
+                _run({"mail_mcp_auth_proxy_refresh_grace_period": "2m30s"})
+                .returncode,
+                0,
+            )
+            self.assertNotEqual(
+                _run({"mail_mcp_domain": "https://mail.example.com/sub"})
+                .returncode,
+                0,
+            )
+            self.assertNotEqual(
+                _run({"mail_mcp_auth_proxy_port": 8001}).returncode, 0
+            )
+            self.assertNotEqual(
+                _run({"mail_mcp_auth_proxy_refresh_grace_period": "-5s"})
+                .returncode,
+                0,
+            )
+            self.assertNotEqual(
+                _run({"mail_mcp_auth_proxy_trusted_proxies": ["127.0.0.1"]})
+                .returncode,
+                0,
+            )
+            for bad_email in ("", "-bad@example.com", "a b@example.com"):
+                res = _run(
+                    {
+                        "mail_mcp_certbot_enabled": True,
+                        "mail_mcp_certbot_email": bad_email,
+                    }
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(
+                    "Invalid mail_mcp_certbot_email: required when "
+                    "mail_mcp_certbot_enabled is true, must contain no "
+                    "whitespace, and must not start with '-'.",
+                    res.stdout + res.stderr,
+                )
 
 
 if __name__ == "__main__":

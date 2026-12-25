@@ -577,7 +577,7 @@ class TestVaultwardenRole(unittest.TestCase):
         self.assertNotIn("ProcSubset", dropin)
         self.assertIn("ProtectProc=invisible", dropin)
 
-    def test_bootstrap_starts_nginx_before_flush_handlers(self) -> None:
+    def test_bootstrap_uses_guarded_nginx_actions_without_flush(self) -> None:
         vhost_path = NGINX_ROLE_DIR / "tasks" / "vhost.yml"
         with vhost_path.open(encoding="utf-8") as handle:
             tasks = yaml.safe_load(handle)
@@ -589,20 +589,136 @@ class TestVaultwardenRole(unittest.TestCase):
         ]
         self.assertEqual(len(blocks), 1)
         block = blocks[0]
-        start_idx = next(
+
+        self.assertFalse(
+            any(
+                t.get("ansible.builtin.meta") == "flush_handlers"
+                for t in block
+            ),
+            msg="ACME bootstrap block must not use meta: flush_handlers",
+        )
+
+        tmpl_idx, tmpl_task = next(
+            (i, t)
+            for i, t in enumerate(block)
+            if isinstance(t.get("ansible.builtin.template"), dict)
+        )
+        self.assertEqual(tmpl_task.get("register"), "_acme_vhost_template")
+        self.assertNotIn("notify", tmpl_task)
+
+        validate_idx = next(
             i
+            for i, t in enumerate(block)
+            if t.get("ansible.builtin.command", {}).get("argv")
+            == ["nginx", "-t"]
+        )
+        start_idx, start_task = next(
+            (i, t)
             for i, t in enumerate(block)
             if t.get("ansible.builtin.systemd_service", {}).get("name")
             == "nginx.service"
             and t.get("ansible.builtin.systemd_service", {}).get("state")
             == "started"
         )
-        flush_idx = next(
-            i
+        self.assertEqual(start_task.get("register"), "_acme_nginx_start")
+
+        reload_idx, reload_task = next(
+            (i, t)
             for i, t in enumerate(block)
-            if t.get("ansible.builtin.meta") == "flush_handlers"
+            if t.get("ansible.builtin.systemd_service", {}).get("name")
+            == "nginx.service"
+            and t.get("ansible.builtin.systemd_service", {}).get("state")
+            == "reloaded"
         )
-        self.assertLess(start_idx, flush_idx)
+        reload_when = str(reload_task.get("when", ""))
+        self.assertIn("_acme_vhost_template.changed", reload_when)
+        self.assertIn("not _acme_nginx_start.changed", reload_when)
+        self.assertIn("_nginx_gcm_group", reload_when)
+
+        restart_idx, restart_task = next(
+            (i, t)
+            for i, t in enumerate(block)
+            if t.get("ansible.builtin.systemd_service", {}).get("name")
+            == "nginx.service"
+            and t.get("ansible.builtin.systemd_service", {}).get("state")
+            == "restarted"
+        )
+        self.assertEqual(
+            restart_task.get("register"), "_acme_nginx_group_restart"
+        )
+        restart_when = str(restart_task.get("when", ""))
+        self.assertIn("_nginx_gcm_group", restart_when)
+        self.assertIn("not _acme_nginx_start.changed", restart_when)
+
+        self.assertLess(tmpl_idx, validate_idx)
+        self.assertLess(validate_idx, start_idx)
+        self.assertLess(start_idx, reload_idx)
+        self.assertLess(reload_idx, restart_idx)
+
+        base_path = NGINX_ROLE_DIR / "tasks" / "base.yml"
+        with base_path.open(encoding="utf-8") as handle:
+            base_tasks = yaml.safe_load(handle)
+        assert isinstance(base_tasks, list)
+        self.assertFalse(
+            any(
+                isinstance(t, dict)
+                and t.get("ansible.builtin.meta") == "flush_handlers"
+                for t in base_tasks
+            ),
+            msg="roles/nginx/tasks/base.yml must not use meta: flush_handlers",
+        )
+        daemon_reloads = [
+            t
+            for t in base_tasks
+            if isinstance(t, dict)
+            and t.get("ansible.builtin.systemd_service", {}).get(
+                "daemon_reload"
+            )
+            is True
+        ]
+        self.assertEqual(len(daemon_reloads), 1)
+        self.assertIn("systemd_is_booted", str(daemon_reloads[0].get("when")))
+        self.assertIn(
+            "_nginx_edge_units.changed", str(daemon_reloads[0].get("when"))
+        )
+
+    def test_no_conditional_flush_handlers_in_roles(self) -> None:
+        roles_dir = REPO_ROOT / "roles"
+        violations: list[str] = []
+
+        def _walk(
+            items: object, path: Path, inherited_when: bool
+        ) -> None:
+            if not isinstance(items, list):
+                return
+            for task in items:
+                if not isinstance(task, dict):
+                    continue
+                has_when = inherited_when or ("when" in task)
+                meta_val = task.get(
+                    "ansible.builtin.meta", task.get("meta")
+                )
+                if meta_val == "flush_handlers" and has_when:
+                    violations.append(
+                        f"{path.relative_to(REPO_ROOT)}: {task.get('name')}"
+                    )
+                for key in ("block", "rescue", "always"):
+                    if key in task:
+                        _walk(task[key], path, has_when)
+
+        for yml_path in sorted(roles_dir.glob("*/tasks/*.yml")):
+            with yml_path.open(encoding="utf-8") as handle:
+                loaded = yaml.safe_load(handle)
+            _walk(loaded, yml_path, inherited_when=False)
+
+        self.assertEqual(
+            violations,
+            [],
+            msg=(
+                "meta: flush_handlers must not carry a when: clause "
+                f"(direct or enclosing block): {violations}"
+            ),
+        )
 
     def test_vaultwarden_includes_shared_nginx_role(self) -> None:
         cfg_path = ROLE_DIR / "tasks" / "configure.yml"
