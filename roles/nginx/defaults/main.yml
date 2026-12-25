@@ -38,6 +38,10 @@
 #   nginx_restart_needed: explicit, invocation-scoped input requesting a full
 #                         NGINX restart instead of reload during ACME bootstrap
 #                         (e.g., to pick up newly added supplementary groups)
+#   nginx_vhost_restarted (output fact, not a default variable): reset to false
+#                         by vhost.yml on each invocation and set to true when
+#                         NGINX starts or restarts during ACME bootstrap so
+#                         callers can skip a duplicate Restart nginx handler
 nginx_certbot_enabled: true
 nginx_certbot_webroot: /var/lib/certbot/webroot
 nginx_client_max_body_size: 10M
