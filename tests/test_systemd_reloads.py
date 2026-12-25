@@ -6,10 +6,14 @@ from __future__ import annotations
 import re
 import tempfile
 import unittest
-from collections.abc import Iterator
 from pathlib import Path
 
-from tests.ansible_test_helpers import load_yaml
+from tests.ansible_test_helpers import (
+    extract_strings,
+    load_yaml,
+    normalize_when,
+    walk_tasks,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROLES_DIR = REPO_ROOT / "roles"
@@ -29,40 +33,6 @@ _BOOTED_RE = re.compile(r"\bsystemd_is_booted\b")
 _CHANGED_VAR_RE = re.compile(
     r"\b([A-Za-z_][A-Za-z0-9_]*)(?:\.changed\b|\s+is\s+changed\b)"
 )
-
-
-def _normalize_when(when: object) -> list[str]:
-    if isinstance(when, str):
-        return [when]
-    if isinstance(when, list):
-        return [str(item) for item in when]
-    return []
-
-
-def _extract_strings(value: object) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, list):
-        return [item for item in value if isinstance(item, str)]
-    return []
-
-
-def _walk_tasks(
-    items: object,
-    inherited_when: tuple[str, ...] = (),
-) -> Iterator[tuple[dict[str, object], tuple[str, ...]]]:
-    if not isinstance(items, list):
-        return
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        effective_when = inherited_when + tuple(
-            _normalize_when(item.get("when"))
-        )
-        yield item, effective_when
-        for key in ("block", "rescue", "always"):
-            if key in item:
-                yield from _walk_tasks(item[key], effective_when)
 
 
 def _systemd_cfg(task: dict[str, object]) -> dict[str, object] | None:
@@ -94,9 +64,9 @@ def validate_roles_systemd_reloads(roles_dir: Path) -> list[str]:
             for task_file in sorted(tasks_dir.glob("*.yml")):
                 data = load_yaml(task_file)
                 registered_so_far: set[str] = set()
-                for task, when_clauses in _walk_tasks(data):
+                for task, when_clauses in walk_tasks(data):
                     task_name = str(task.get("name", "<unnamed>"))
-                    notifies = _extract_strings(task.get("notify"))
+                    notifies = extract_strings(task.get("notify"))
                     notified.update(notifies)
 
                     reg = task.get("register")
@@ -172,12 +142,12 @@ def validate_roles_systemd_reloads(roles_dir: Path) -> list[str]:
             continue
         for handler_file in sorted(handlers_dir.glob("*.yml")):
             data = load_yaml(handler_file)
-            for handler, _ in _walk_tasks(data):
+            for handler, _ in walk_tasks(data):
                 triggers: set[str] = set()
                 name = handler.get("name")
                 if isinstance(name, str) and name:
                     triggers.add(name)
-                triggers.update(_extract_strings(handler.get("listen")))
+                triggers.update(extract_strings(handler.get("listen")))
                 if RELOAD_HANDLER_NAME in triggers:
                     violations.append(
                         f"{role_name}/handlers/{handler_file.name}: "
@@ -204,12 +174,12 @@ def validate_playbook_systemd_reload(playbook_path: Path) -> list[str]:
     for play in plays:
         if not isinstance(play, dict):
             continue
-        for handler, when_clauses in _walk_tasks(play.get("handlers")):
+        for handler, when_clauses in walk_tasks(play.get("handlers")):
             triggers: set[str] = set()
             name = handler.get("name")
             if isinstance(name, str) and name:
                 triggers.add(name)
-            triggers.update(_extract_strings(handler.get("listen")))
+            triggers.update(extract_strings(handler.get("listen")))
             if RELOAD_HANDLER_NAME in triggers:
                 matches.append((handler, when_clauses))
 
@@ -288,7 +258,7 @@ class TestSystemdReloads(unittest.TestCase):
                 "flush_handlers",
                 msg="vaultwarden must not use meta: flush_handlers",
             )
-            notifies = _extract_strings(task.get("notify"))
+            notifies = extract_strings(task.get("notify"))
             self.assertNotIn(RELOAD_HANDLER_NAME, notifies)
 
             copy_cfg = task.get("ansible.builtin.copy")
@@ -311,7 +281,7 @@ class TestSystemdReloads(unittest.TestCase):
                 and dropin_reg is not None
                 and dropin_reload_idx is None
             ):
-                when_text = " ".join(_normalize_when(task.get("when")))
+                when_text = " ".join(normalize_when(task.get("when")))
                 if f"{dropin_reg}.changed" in when_text:
                     dropin_reload_idx = idx
                     self.assertIn("systemd_is_booted", when_text)
@@ -364,7 +334,7 @@ class TestSystemdReloads(unittest.TestCase):
                         "flush_handlers",
                         msg=f"{role_name} must not use meta: flush_handlers",
                     )
-                    notifies = _extract_strings(task.get("notify"))
+                    notifies = extract_strings(task.get("notify"))
                     self.assertNotIn(RELOAD_HANDLER_NAME, notifies)
 
                     if (
@@ -384,7 +354,7 @@ class TestSystemdReloads(unittest.TestCase):
                         reload_idx = idx
                         self.assertNotIn("name", cfg)
                         when_text = " ".join(
-                            _normalize_when(task.get("when"))
+                            normalize_when(task.get("when"))
                         )
                         self.assertIn("systemd_is_booted", when_text)
                         self.assertIsNotNone(reg_var)

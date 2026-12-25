@@ -7,43 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.ansible_test_helpers import parse_unit_sections
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_TIMEOUT = "30min"
 EXPECTED_FLOCK_PREFIX = "/usr/bin/flock /run/ansible-local.lock "
-
-
-def _parse_systemd_unit(path: Path) -> dict[str, list[tuple[str, str]]]:
-    """Parse a systemd unit file with backslash line continuations."""
-    sections: dict[str, list[tuple[str, str]]] = {}
-    current_section: str | None = None
-    pending_line = ""
-
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        stripped = raw_line.strip()
-        if not pending_line and (not stripped or stripped[0] in ("#", ";")):
-            continue
-
-        if raw_line.endswith("\\"):
-            chunk = raw_line[:-1].strip() if pending_line else raw_line[:-1]
-            pending_line = f"{pending_line} {chunk}" if pending_line else chunk
-            continue
-
-        if pending_line:
-            line = f"{pending_line} {raw_line.strip()}"
-            pending_line = ""
-        else:
-            line = raw_line
-
-        if line.startswith("[") and line.endswith("]"):
-            current_section = line[1:-1]
-            sections.setdefault(current_section, [])
-            continue
-
-        if "=" in line and current_section is not None:
-            key, value = line.split("=", 1)
-            sections[current_section].append((key.strip(), value.strip()))
-
-    return sections
 
 
 def _validate_ansible_service_unit(path: Path) -> list[str]:
@@ -53,7 +21,7 @@ def _validate_ansible_service_unit(path: Path) -> list[str]:
     if not content.endswith("\n") or content.endswith("\n\n"):
         errors.append(f"{path.name}: must end with a single trailing newline")
 
-    sections = _parse_systemd_unit(path)
+    sections = parse_unit_sections(path)
     for section, entries in sections.items():
         keys = [key for key, _ in entries]
         if keys != sorted(keys):

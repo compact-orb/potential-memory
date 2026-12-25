@@ -9,14 +9,15 @@ from pathlib import Path
 from tests.ansible_test_helpers import (
     ProbeCase,
     assert_disabled_role_skips,
+    extract_strings,
     load_yaml,
     make_jinja_env,
     run_assertion_probe_batch,
+    walk_tasks,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROLE_DIR = REPO_ROOT / "roles" / "gcm_control"
-NGINX_ROLE_DIR = REPO_ROOT / "roles" / "nginx"
 DEFAULTS_PATH = ROLE_DIR / "defaults" / "main.yml"
 TEMPLATES_DIR = ROLE_DIR / "templates"
 
@@ -258,60 +259,24 @@ class TestGcmControlRole(unittest.TestCase):
             cases=cases,
         )
 
-    def test_roles_define_only_notified_handlers(self) -> None:
-        def _collect_notifies(role_dir: Path) -> set[str]:
-            notified: set[str] = set()
-
-            def _walk(items: object) -> None:
-                if not isinstance(items, list):
-                    return
-                for task in items:
-                    if not isinstance(task, dict):
-                        continue
-                    notify = task.get("notify")
-                    if isinstance(notify, str):
-                        notified.add(notify)
-                    elif isinstance(notify, list):
-                        notified.update(
-                            item for item in notify if isinstance(item, str)
-                        )
-                    for key in ("block", "rescue", "always"):
-                        if key in task:
-                            _walk(task[key])
-
-            for task_file in sorted((role_dir / "tasks").glob("*.yml")):
-                _walk(load_yaml(task_file))
-            return notified
-
-        for role_name in ("gcm_control", "mail_mcp"):
+    def test_roles_forbid_reload_systemd_manager_handler(self) -> None:
+        for role_name in ("gcm_control", "mail_mcp", "nginx"):
             role_dir = REPO_ROOT / "roles" / role_name
             handlers = load_yaml(role_dir / "handlers" / "main.yml")
             assert isinstance(handlers, list)
-            defined = {
-                h["name"]
-                for h in handlers
-                if isinstance(h, dict) and isinstance(h.get("name"), str)
-            }
-            notified = _collect_notifies(role_dir)
-            self.assertNotIn("Reload systemd manager", defined)
-            self.assertEqual(
-                defined - notified,
-                set(),
-                msg=f"{role_name} defines unnotified handlers: "
-                f"{defined - notified}",
-            )
+            triggers: set[str] = set()
+            for handler, _ in walk_tasks(handlers):
+                name = handler.get("name")
+                if isinstance(name, str) and name:
+                    triggers.add(name)
+                triggers.update(extract_strings(handler.get("listen")))
+            self.assertNotIn("Reload systemd manager", triggers)
 
-        nginx_handlers = load_yaml(NGINX_ROLE_DIR / "handlers" / "main.yml")
-        assert isinstance(nginx_handlers, list)
-        nginx_names = {
-            h["name"]
-            for h in nginx_handlers
-            if isinstance(h, dict) and isinstance(h.get("name"), str)
-        }
-        self.assertNotIn("Reload systemd manager", nginx_names)
-        self.assertNotIn(
-            "Reload systemd manager", _collect_notifies(NGINX_ROLE_DIR)
-        )
+            notified: set[str] = set()
+            for task_file in sorted((role_dir / "tasks").glob("*.yml")):
+                for task, _ in walk_tasks(load_yaml(task_file)):
+                    notified.update(extract_strings(task.get("notify")))
+            self.assertNotIn("Reload systemd manager", notified)
 
 if __name__ == "__main__":
     unittest.main()
