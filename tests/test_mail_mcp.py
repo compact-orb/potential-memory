@@ -11,6 +11,7 @@ from tests.ansible_test_helpers import (
     assert_disabled_role_skips,
     load_yaml,
     make_jinja_env,
+    make_nginx_preflight_probe_cases,
     run_assertion_probe_batch,
 )
 
@@ -319,45 +320,7 @@ class TestMailMcpRole(unittest.TestCase):
                     "Invalid mail_mcp_auth_proxy_trusted_proxies",
                 ),
             ),
-            ProbeCase(
-                "empty_certbot_email_rejected",
-                {
-                    "mail_mcp_certbot_enabled": True,
-                    "mail_mcp_certbot_email": "",
-                },
-                expect_pass=False,
-                expected_errors=("Invalid mail_mcp_certbot_email",),
-            ),
-            ProbeCase(
-                "leading_dash_origin_rejected",
-                {"mail_mcp_origin_domain": "-bad.example.com"},
-                expect_pass=False,
-                expected_errors=("Invalid mail_mcp_origin_domain",),
-            ),
-            ProbeCase(
-                "bad_certbot_webroot_rejected_before_mutation",
-                {"mail_mcp_certbot_webroot": "/var/lib/../etc"},
-                expect_pass=False,
-                expected_errors=("Invalid mail_mcp_certbot_webroot",),
-            ),
-            ProbeCase(
-                "bad_client_max_body_size_rejected_before_mutation",
-                {"mail_mcp_client_max_body_size": "25MB"},
-                expect_pass=False,
-                expected_errors=("Invalid mail_mcp_client_max_body_size",),
-            ),
-            ProbeCase(
-                "bad_trusted_proxies_rejected_before_mutation",
-                {"mail_mcp_trusted_proxies": ["999.999.999.999/999"]},
-                expect_pass=False,
-                expected_errors=("Invalid mail_mcp_trusted_proxies",),
-            ),
-            ProbeCase(
-                "bad_real_ip_header_rejected_before_mutation",
-                {"mail_mcp_real_ip_header": "Bad Header"},
-                expect_pass=False,
-                expected_errors=("Invalid mail_mcp_real_ip_header",),
-            ),
+            *make_nginx_preflight_probe_cases("mail_mcp"),
         )
         run_assertion_probe_batch(
             self,

@@ -117,7 +117,11 @@ ROLE_TEST_MODULES: dict[str, tuple[str, ...]] = {
     "logind": ("test_system_dropin_roles.py",),
     "mail_mcp": ("test_mail_mcp.py",),
     "network": ("test_network.py",),
-    "nginx": ("test_nginx_edge.py", "test_nginx_vhost.py"),
+    "nginx": (
+        "test_nginx_edge.py",
+        "test_nginx_vhost.py",
+        "test_nginx_vhost_simulation.py",
+    ),
     "ntsync": ("test_system_dropin_roles.py",),
     "portage": ("test_portage.py",),
     "security": ("test_security.py",),

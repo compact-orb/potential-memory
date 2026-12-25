@@ -19,6 +19,7 @@ from tests.ansible_test_helpers import (
     load_nginx_vhost_base_vars,
     load_yaml,
     load_yaml_list,
+    make_nginx_preflight_probe_cases,
     normalize_when,
     parse_unit_sections,
     walk_tasks,
@@ -236,6 +237,33 @@ class TestLoadNginxVhostBaseVars(unittest.TestCase):
         self.assertEqual(base_vars["nginx_certbot_email"], "")
         self.assertEqual(base_vars["nginx_vhost_name"], "demo")
         self.assertEqual(base_vars["nginx_client_max_body_size"], "64k")
+
+    def test_make_nginx_preflight_probe_cases_uses_prefix(self) -> None:
+        cases = make_nginx_preflight_probe_cases("demo_svc")
+        self.assertEqual(len(cases), 6)
+        by_name = {case.name: case for case in cases}
+        self.assertEqual(
+            set(by_name),
+            {
+                "leading_dash_origin_rejected",
+                "empty_certbot_email_rejected",
+                "bad_certbot_webroot_rejected_before_mutation",
+                "bad_client_max_body_size_rejected_before_mutation",
+                "bad_trusted_proxies_rejected_before_mutation",
+                "bad_real_ip_header_rejected_before_mutation",
+            },
+        )
+        for case in cases:
+            self.assertFalse(case.expect_pass)
+            self.assertTrue(
+                all("demo_svc_" in err for err in case.expected_errors)
+            )
+            self.assertTrue(
+                all(key.startswith("demo_svc_") for key in case.overrides)
+            )
+        email_case = by_name["empty_certbot_email_rejected"]
+        self.assertIs(email_case.overrides["demo_svc_certbot_enabled"], True)
+        self.assertEqual(email_case.overrides["demo_svc_certbot_email"], "")
 
 
 class TestRoleInspectionHelpers(unittest.TestCase):

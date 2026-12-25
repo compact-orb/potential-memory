@@ -17,6 +17,7 @@ from tests.ansible_test_helpers import (
     assert_disabled_role_skips,
     load_yaml,
     make_jinja_env,
+    make_nginx_preflight_probe_cases,
     parse_unit_sections,
     run_assertion_probe_batch,
 )
@@ -744,12 +745,6 @@ class TestVaultwardenRole(unittest.TestCase):
                 expected_errors=("Invalid vaultwarden_domain",),
             ),
             ProbeCase(
-                "leading_dash_origin_rejected",
-                {"vaultwarden_origin_domain": "-bad.example.com"},
-                expect_pass=False,
-                expected_errors=("Invalid vaultwarden_origin_domain",),
-            ),
-            ProbeCase(
                 "mismatched_subpath_rejected",
                 {"vaultwarden_subpath": "/mismatch"},
                 expect_pass=False,
@@ -785,36 +780,7 @@ class TestVaultwardenRole(unittest.TestCase):
                 expect_pass=False,
                 expected_errors=("Invalid vaultwarden_extra_env",),
             ),
-            ProbeCase(
-                "empty_certbot_email_rejected",
-                {"vaultwarden_certbot_email": ""},
-                expect_pass=False,
-                expected_errors=("Invalid vaultwarden_certbot_email",),
-            ),
-            ProbeCase(
-                "bad_certbot_webroot_rejected_before_mutation",
-                {"vaultwarden_certbot_webroot": "/var/lib/../etc"},
-                expect_pass=False,
-                expected_errors=("Invalid vaultwarden_certbot_webroot",),
-            ),
-            ProbeCase(
-                "bad_client_max_body_size_rejected_before_mutation",
-                {"vaultwarden_client_max_body_size": "525MB"},
-                expect_pass=False,
-                expected_errors=("Invalid vaultwarden_client_max_body_size",),
-            ),
-            ProbeCase(
-                "bad_trusted_proxies_rejected_before_mutation",
-                {"vaultwarden_trusted_proxies": ["999.999.999.999/999"]},
-                expect_pass=False,
-                expected_errors=("Invalid vaultwarden_trusted_proxies",),
-            ),
-            ProbeCase(
-                "bad_real_ip_header_rejected_before_mutation",
-                {"vaultwarden_real_ip_header": "Bad Header"},
-                expect_pass=False,
-                expected_errors=("Invalid vaultwarden_real_ip_header",),
-            ),
+            *make_nginx_preflight_probe_cases("vaultwarden"),
             ProbeCase(
                 "bracketed_ipv6_loopback_rejected",
                 {"vaultwarden_rocket_address": "[::1]"},

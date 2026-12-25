@@ -12,6 +12,7 @@ from tests.ansible_test_helpers import (
     extract_strings,
     load_yaml,
     make_jinja_env,
+    make_nginx_preflight_probe_cases,
     run_assertion_probe_batch,
     walk_tasks,
 )
@@ -230,45 +231,7 @@ class TestGcmControlRole(unittest.TestCase):
                 expect_pass=False,
                 expected_errors=("Invalid gcm_control_domain",),
             ),
-            ProbeCase(
-                "leading_dash_origin_rejected",
-                {"gcm_control_origin_domain": "-bad.example.com"},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_control_origin_domain",),
-            ),
-            ProbeCase(
-                "empty_certbot_email_rejected",
-                {
-                    "gcm_control_certbot_enabled": True,
-                    "gcm_control_certbot_email": "",
-                },
-                expect_pass=False,
-                expected_errors=("Invalid gcm_control_certbot_email",),
-            ),
-            ProbeCase(
-                "bad_certbot_webroot_rejected_before_mutation",
-                {"gcm_control_certbot_webroot": "/var/lib/../etc"},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_control_certbot_webroot",),
-            ),
-            ProbeCase(
-                "bad_client_max_body_size_rejected_before_mutation",
-                {"gcm_control_client_max_body_size": "64kb"},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_control_client_max_body_size",),
-            ),
-            ProbeCase(
-                "bad_trusted_proxies_rejected_before_mutation",
-                {"gcm_control_trusted_proxies": ["999.999.999.999/999"]},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_control_trusted_proxies",),
-            ),
-            ProbeCase(
-                "bad_real_ip_header_rejected_before_mutation",
-                {"gcm_control_real_ip_header": "Bad Header"},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_control_real_ip_header",),
-            ),
+            *make_nginx_preflight_probe_cases("gcm_control"),
             ProbeCase(
                 "socket_traversal_rejected",
                 {"gcm_control_socket_path": "/run/../bad.sock"},
