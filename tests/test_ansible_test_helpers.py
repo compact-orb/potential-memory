@@ -10,9 +10,15 @@ from pathlib import Path
 from tests.ansible_test_helpers import (
     NGINX_DEFAULTS_PATH,
     REPO_ROOT,
+    assert_handler_boot_guarded,
+    assert_owner_group_mode,
     extract_strings,
+    find_task_by_dest,
+    find_task_by_name,
+    find_tasks_by_dest,
     load_nginx_vhost_base_vars,
     load_yaml,
+    load_yaml_list,
     normalize_when,
     parse_unit_sections,
     walk_tasks,
@@ -230,6 +236,106 @@ class TestLoadNginxVhostBaseVars(unittest.TestCase):
         self.assertEqual(base_vars["nginx_certbot_email"], "")
         self.assertEqual(base_vars["nginx_vhost_name"], "demo")
         self.assertEqual(base_vars["nginx_client_max_body_size"], "64k")
+
+
+class TestRoleInspectionHelpers(unittest.TestCase):
+    """Tests for role task/handler inspection helpers."""
+
+    def test_load_yaml_list_validates_structure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            good = Path(tmp_str) / "good.yml"
+            good.write_text("- name: Demo\n", encoding="utf-8")
+            self.assertEqual(load_yaml_list(good), [{"name": "Demo"}])
+
+            bad_map = Path(tmp_str) / "map.yml"
+            bad_map.write_text("key: value\n", encoding="utf-8")
+            with self.assertRaises(TypeError):
+                load_yaml_list(bad_map)
+
+            bad_item = Path(tmp_str) / "scalar.yml"
+            bad_item.write_text("- just-a-string\n", encoding="utf-8")
+            with self.assertRaises(TypeError):
+                load_yaml_list(bad_item)
+
+    def test_find_task_by_name_handles_nested_missing_and_duplicate(
+        self,
+    ) -> None:
+        tasks = [
+            {"name": "Top"},
+            {
+                "name": "Block",
+                "block": [{"name": "Nested"}, {"name": "Dup"}],
+                "rescue": [{"name": "Dup"}],
+            },
+        ]
+        self.assertEqual(find_task_by_name(tasks, "Nested")["name"], "Nested")
+        with self.assertRaises(AssertionError):
+            find_task_by_name(tasks, "Missing")
+        with self.assertRaises(AssertionError):
+            find_task_by_name(tasks, "Dup")
+
+    def test_find_task_by_dest_supports_dest_path_and_module_filter(
+        self,
+    ) -> None:
+        tasks = [
+            {
+                "name": "Stat target",
+                "ansible.builtin.stat": {"path": "/etc/cron.daily"},
+            },
+            {
+                "name": "Chmod target",
+                "ansible.builtin.file": {
+                    "path": "/etc/cron.daily",
+                    "mode": "0700",
+                },
+            },
+            {
+                "name": "Copy config",
+                "ansible.builtin.copy": {
+                    "src": "demo.conf",
+                    "dest": "/etc/demo.conf",
+                },
+            },
+        ]
+        all_cron = find_tasks_by_dest(tasks, "/etc/cron.daily")
+        self.assertEqual(len(all_cron), 2)
+        with self.assertRaises(AssertionError):
+            find_task_by_dest(tasks, "/etc/cron.daily")
+
+        chmod_task = find_task_by_dest(
+            tasks, "/etc/cron.daily", module="ansible.builtin.file"
+        )
+        self.assertEqual(chmod_task["name"], "Chmod target")
+
+        copy_task = find_task_by_dest(tasks, "/etc/demo.conf")
+        self.assertEqual(copy_task["name"], "Copy config")
+
+        with self.assertRaises(AssertionError):
+            find_task_by_dest(tasks, "/etc/nonexistent")
+
+    def test_assert_owner_group_mode(self) -> None:
+        cfg = {"owner": "root", "group": "root", "mode": "0644"}
+        assert_owner_group_mode(self, cfg, mode="0644")
+        with self.assertRaises(AssertionError):
+            assert_owner_group_mode(self, cfg, mode="0600")
+        with self.assertRaises(AssertionError):
+            assert_owner_group_mode(self, cfg, mode="0644", owner="nobody")
+
+    def test_assert_handler_boot_guarded(self) -> None:
+        guarded = {
+            "name": "Reload demo",
+            "when": ["systemd_is_booted", "not skip_reload"],
+        }
+        clauses = assert_handler_boot_guarded(self, guarded)
+        self.assertEqual(clauses, ["systemd_is_booted", "not skip_reload"])
+
+        unguarded = {"name": "Unguarded demo", "when": "other_flag"}
+        with self.assertRaises(AssertionError):
+            assert_handler_boot_guarded(self, unguarded)
+
+        no_when = {"name": "Always demo"}
+        with self.assertRaises(AssertionError):
+            assert_handler_boot_guarded(self, no_when)
 
 
 if __name__ == "__main__":
