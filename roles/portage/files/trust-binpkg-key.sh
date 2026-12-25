@@ -44,6 +44,11 @@ parse_args() {
     while (( $# > 0 )); do
         case "${1}" in
             -h|--help)
+                if (( $# > 1 )); then
+                    log_error "Unexpected argument: ${2}"
+                    usage >&2
+                    exit 2
+                fi
                 usage
                 exit 0
                 ;;
@@ -110,8 +115,15 @@ main() {
 
     local changed=false
     local import_output=""
-    import_output="$(gpg --batch --homedir "${homedir}" --import \
-        -- "${key_file}" 2>&1)"
+    if ! import_output="$(
+        gpg --batch --homedir "${homedir}" --import -- "${key_file}" 2>&1
+    )"; then
+        if [[ -n "${import_output}" ]]; then
+            printf '%s\n' "${import_output}" >&2
+        fi
+        log_error "Failed to import OpenPGP key from ${key_file}"
+        exit 1
+    fi
     if grep --extended-regexp --quiet 'imported:[[:space:]]*[1-9][0-9]*' \
         <<< "${import_output}"; then
         changed=true

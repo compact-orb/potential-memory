@@ -116,7 +116,7 @@
       # Explicit allowlist of community overlay packages and transitive
       # dependencies required by config/packages/* and automatic-journey
       # profiles. Keep synchronized with
-      # fluffy-couscous/portage/install/package.unmask/overlays.
+      # fluffy-couscous/portage/stage3/package.unmask/overlays.
       {% for repo in portage_ebuild_repositories %}
       {% if repo.community_overlay | default(false)
           and (repo.unmask_packages | default([])) | length > 0 %}

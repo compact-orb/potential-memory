@@ -35,16 +35,33 @@ while (( $# > 0 )); do
     case "${1}" in
         --directory=*)
             repo_dir="${1#*=}"
+            if [[ -z "${repo_dir}" || "${repo_dir}" == -* ]]; then
+                printf 'ERROR: Invalid directory: %s\n' \
+                    "${repo_dir:-<empty>}" >&2
+                usage >&2
+                exit 2
+            fi
             ;;
         -h|--help)
+            if (( $# > 1 )); then
+                printf 'ERROR: Unexpected argument: %s\n' "${2}" >&2
+                usage >&2
+                exit 2
+            fi
             usage
             exit 0
             ;;
         --url=*)
             repo_url="${1#*=}"
+            if [[ -z "${repo_url}" || "${repo_url}" == -* ]]; then
+                printf 'ERROR: Invalid URL: %s\n' "${repo_url:-<empty>}" >&2
+                usage >&2
+                exit 2
+            fi
             ;;
         *)
             printf 'ERROR: Unknown argument: %s\n' "${1}" >&2
+            usage >&2
             exit 2
             ;;
     esac
