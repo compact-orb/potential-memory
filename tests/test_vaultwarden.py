@@ -629,6 +629,9 @@ class TestVaultwardenRole(unittest.TestCase):
                 "/usr/share/webapps/vaultwarden-web"
             ),
             "vaultwarden_extra_env": {"SMTP_PORT": "587"},
+            "vaultwarden_rocket_address": "127.0.0.1",
+            "vaultwarden_rocket_port": 8000,
+            "vaultwarden_icon_redirect_code": 302,
         }
         cases = (
             ProbeCase("valid_default", {}, expect_pass=True),
@@ -640,6 +643,29 @@ class TestVaultwardenRole(unittest.TestCase):
                     ),
                     "vaultwarden_subpath": "/secret",
                 },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_rocket_hostname_string_port_and_redirect_codes",
+                {
+                    "vaultwarden_rocket_address": "vault-backend.internal",
+                    "vaultwarden_rocket_port": "65535",
+                    "vaultwarden_icon_redirect_code": "308",
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_min_port_and_301_redirect",
+                {
+                    "vaultwarden_rocket_address": "localhost",
+                    "vaultwarden_rocket_port": 1,
+                    "vaultwarden_icon_redirect_code": 301,
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_307_redirect",
+                {"vaultwarden_icon_redirect_code": 307},
                 expect_pass=True,
             ),
             ProbeCase(
@@ -711,6 +737,114 @@ class TestVaultwardenRole(unittest.TestCase):
                 {"vaultwarden_certbot_email": "a b@example.com"},
                 expect_pass=False,
                 expected_errors=("must contain no whitespace",),
+            ),
+            ProbeCase(
+                "empty_rocket_address_rejected",
+                {"vaultwarden_rocket_address": ""},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "leading_dash_rocket_address_rejected",
+                {"vaultwarden_rocket_address": "-bad.host"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "newline_rocket_address_rejected",
+                {"vaultwarden_rocket_address": "127.0.0.1\nEVIL=1"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "slash_rocket_address_rejected",
+                {"vaultwarden_rocket_address": "127.0.0.1/path"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "non_string_rocket_address_rejected",
+                {"vaultwarden_rocket_address": 127},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "bool_true_rocket_port_rejected",
+                {"vaultwarden_rocket_port": True},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_port",),
+            ),
+            ProbeCase(
+                "bool_false_rocket_port_rejected",
+                {"vaultwarden_rocket_port": False},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_port",),
+            ),
+            ProbeCase(
+                "zero_rocket_port_rejected",
+                {"vaultwarden_rocket_port": 0},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_port",),
+            ),
+            ProbeCase(
+                "zero_string_rocket_port_rejected",
+                {"vaultwarden_rocket_port": "0"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_port",),
+            ),
+            ProbeCase(
+                "overflow_rocket_port_rejected",
+                {"vaultwarden_rocket_port": 65536},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_port",),
+            ),
+            ProbeCase(
+                "float_rocket_port_rejected",
+                {"vaultwarden_rocket_port": 8000.5},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_port",),
+            ),
+            ProbeCase(
+                "non_digit_rocket_port_rejected",
+                {"vaultwarden_rocket_port": "8000a"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_port",),
+            ),
+            ProbeCase(
+                "bool_true_icon_redirect_code_rejected",
+                {"vaultwarden_icon_redirect_code": True},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_icon_redirect_code",),
+            ),
+            ProbeCase(
+                "bool_false_icon_redirect_code_rejected",
+                {"vaultwarden_icon_redirect_code": False},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_icon_redirect_code",),
+            ),
+            ProbeCase(
+                "invalid_int_icon_redirect_code_rejected",
+                {"vaultwarden_icon_redirect_code": 303},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_icon_redirect_code",),
+            ),
+            ProbeCase(
+                "invalid_string_icon_redirect_code_rejected",
+                {"vaultwarden_icon_redirect_code": "200"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_icon_redirect_code",),
+            ),
+            ProbeCase(
+                "float_icon_redirect_code_rejected",
+                {"vaultwarden_icon_redirect_code": 302.0},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_icon_redirect_code",),
+            ),
+            ProbeCase(
+                "non_digit_icon_redirect_code_rejected",
+                {"vaultwarden_icon_redirect_code": "302a"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_icon_redirect_code",),
             ),
         )
         run_assertion_probe_batch(

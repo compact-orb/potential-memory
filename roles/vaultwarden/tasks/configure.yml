@@ -65,6 +65,37 @@
       fail_msg: >-
         Invalid vaultwarden_extra_env: must be a mapping with uppercase keys
         and single-line values.
+    - name: vaultwarden_rocket_address
+      ok: >-
+        {{ vaultwarden_rocket_address is string
+           and (vaultwarden_rocket_address is match(
+             '^[A-Za-z0-9]([A-Za-z0-9.:-]*[A-Za-z0-9])?\Z'
+           )) }}
+      fail_msg: >-
+        Invalid vaultwarden_rocket_address: must be a valid IP or hostname.
+    - name: vaultwarden_rocket_port
+      ok: >-
+        {{ vaultwarden_rocket_port is not boolean
+           and ((vaultwarden_rocket_port is integer)
+                or (vaultwarden_rocket_port is string
+                    and (vaultwarden_rocket_port is regex('\A[0-9]+\Z'))))
+           and (vaultwarden_rocket_port | int >= 1)
+           and (vaultwarden_rocket_port | int <= 65535) }}
+      fail_msg: >-
+        Invalid vaultwarden_rocket_port: must be an integer or digit-only
+        string between 1 and 65535 (not a boolean).
+    - name: vaultwarden_icon_redirect_code
+      ok: >-
+        {{ vaultwarden_icon_redirect_code is not boolean
+           and ((vaultwarden_icon_redirect_code is integer)
+                or (vaultwarden_icon_redirect_code is string
+                    and (vaultwarden_icon_redirect_code
+                         is regex('\A[0-9]+\Z'))))
+           and ((vaultwarden_icon_redirect_code | int)
+                in [301, 302, 307, 308]) }}
+      fail_msg: >-
+        Invalid vaultwarden_icon_redirect_code: must be 301, 302, 307, or 308
+        (integer or digit-only string, not a boolean).
   loop_control:
     label: "{{ item.name }}"
 
