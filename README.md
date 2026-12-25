@@ -175,11 +175,14 @@ sudo ansible-playbook local.yml --check --diff \
     `/etc/security/authorized_keys` for `pam_ssh_agent_auth`. **Contains a
     hardcoded personal key by default; always override it.**
 - **`roles/gcm_control/defaults/main.yml`**:
-  - `gcm_dns_upstreams`: Non-empty list of single-line DNS upstream strings
-    (without commas) rendered into `/etc/gcm-control/config.env`. **Defaults
-    to four DoT endpoints on a personal Cloudflare Gateway hostname;
-    override it in `/etc/ansible/local-vars.yml` when enabling
-    `gcm_control`.**
+  - `gcm_dns_domain`: Lowercase non-`.local` RFC-1123 domain (up to 253
+    characters; both bare `local` and `*.local` are rejected, while
+    `local.internal` is valid), defaulting to `gcm.internal`.
+  - `gcm_dns_upstreams`: Non-empty list of `ip@port#sni` strings (port
+    `1..65535`, up to 256 characters) rendered into
+    `/etc/gcm-control/config.env`. **Defaults to four DoT endpoints on a
+    personal Cloudflare Gateway hostname; override it in
+    `/etc/ansible/local-vars.yml` when enabling `gcm_control`.**
 
 ## Roles
 
@@ -409,19 +412,24 @@ gcm_control_domain: "https://gcm.example.com"
 gcm_control_origin_domain: "gcm-origin.example.com"
 gcm_control_certbot_email: "admin@example.com"
 # Override the default personal Cloudflare Gateway DoT upstreams
-# (non-empty YAML list of single-line strings without commas):
+# (non-empty YAML list of ip@port#sni strings, port 1..65535, <=256 chars):
 # gcm_dns_upstreams:
 #   - "1.1.1.1@853#cloudflare-dns.com"
 #   - "1.0.0.1@853#cloudflare-dns.com"
+# Optional: lowercase non-.local RFC-1123 domain (<=253 chars; bare
+# "local" and "*.local" are rejected, while "local.internal" is valid):
+# gcm_dns_domain: "gcm.internal"
 # Optional: restrict HTTPS to Bunny CDN + nginx_firewall_extra_cidrs
 gcm_control_allow_edge_only: false
 ```
 
-`gcm_dns_domain` defaults to `gcm.internal` and `gcm_p2p_port` to `0`.
+`gcm_dns_domain` defaults to `gcm.internal` (must be a lowercase non-`.local`
+RFC-1123 domain up to 253 characters; both bare `local` and `*.local` are
+rejected, while `local.internal` is valid) and `gcm_p2p_port` defaults to `0`.
 `gcm_dns_upstreams` defaults to four DoT endpoints on a personal Cloudflare
 Gateway hostname (`uzy7bzhftf.cloudflare-gateway.com`); override it in
-`/etc/ansible/local-vars.yml` with a non-empty YAML list of single-line
-upstream strings without commas. Place host-managed
+`/etc/ansible/local-vars.yml` with a non-empty YAML list of `ip@port#sni`
+strings (port `1..65535`, up to 256 characters). Place host-managed
 `/etc/gcm-control/bootstrap.secret` and `/etc/gcm-control/control.secret`
 (`root:root`, `0600`) on the host; Ansible never writes them and only starts
 `gcm-control.service` once both exist.

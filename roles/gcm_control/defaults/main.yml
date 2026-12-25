@@ -10,9 +10,12 @@ gcm_control_trusted_proxies: []
 gcm_control_real_ip_header: X-Forwarded-For
 gcm_control_socket_path: /run/gcm-control/control.sock
 gcm_control_client_max_body_size: 64k
+# Lowercase non-.local RFC-1123 domain (<=253 chars; rejects "local" and
+# "*.local", allows e.g. "local.internal").
 gcm_dns_domain: gcm.internal
 # Defaults belong to a personal Cloudflare Gateway account; override in
-# /etc/ansible/local-vars.yml with a non-empty list of comma-free upstreams:
+# /etc/ansible/local-vars.yml with a non-empty list of ip@port#sni strings
+# (port 1..65535, up to 256 characters):
 # gcm_dns_upstreams:
 #   - "1.1.1.1@853#cloudflare-dns.com"
 gcm_dns_upstreams:
