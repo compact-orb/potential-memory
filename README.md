@@ -307,10 +307,16 @@ Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
   (per-vhost `444` unless `$nginx_edge_allowed` is `1`, and includes
   `/etc/nginx/bunny-realip.conf` only when Bunny CDN IP sync is enabled via
   `nginx_bunny_cdn_enabled` or `nginx_firewall_enabled` +
-  `nginx_firewall_allow_bunny`), and `nginx_extra_location_config`.
-  Set `nginx_bunny_cdn_enabled` and `nginx_firewall_*` host-wide in
+  `nginx_firewall_allow_bunny`), `nginx_extra_location_config`, and
+  `nginx_restart_needed` (default `false`; requests a full NGINX restart
+  instead of a reload during ACME bootstrap, e.g. to pick up new supplementary
+  groups). Set `nginx_bunny_cdn_enabled` and `nginx_firewall_*` host-wide in
   `/etc/ansible/local-vars.yml` (do not override them inside individual
   roles' `include_role` calls to `base.yml`).
+- Output fact set by `vhost.yml`: `nginx_vhost_restarted` is reset to `false`
+  on each invocation and set to `true` when ACME bootstrap starts or restarts
+  NGINX, so callers like `roles/gcm_control/tasks/configure.yml` can skip a
+  duplicate `Restart nginx` handler.
 
 ### Opt-in Vaultwarden Configuration (No Secrets in Git)
 
