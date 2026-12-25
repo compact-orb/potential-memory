@@ -155,6 +155,170 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertIn("server [2001:db8::1]:443;", https_v6)
         self.assertIn("proxy_ssl_name 2001:db8::1;", https_v6)
 
+    def test_nginx_vhost_ipv6_upstream_rendering_and_assertions(self) -> None:
+        env = make_jinja_env(NGINX_TEMPLATES_DIR)
+        raw_defaults = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(raw_defaults, dict)
+        base_ctx = dict(raw_defaults)
+        base_ctx.update(
+            {
+                "nginx_vhost_name": "vaultwarden",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": ["origin.example.com"],
+                "_nginx_tls_ready": True,
+            }
+        )
+
+        for upstream, expected_server in (
+            ("http://[::1]:8000", "[::1]:8000"),
+            ("http://[2001:db8::1]:8000", "[2001:db8::1]:8000"),
+            ("http://[::ffff:127.0.0.1]:8000", "[::ffff:127.0.0.1]:8000"),
+            ("https://[2001:db8::1]:8443", "[2001:db8::1]:8443"),
+            ("https://[2001:db8::1]", "[2001:db8::1]:443"),
+        ):
+            ctx = dict(base_ctx)
+            ctx["nginx_upstream"] = upstream
+            ctx["nginx_upstream_keepalive"] = 16
+            rendered = env.get_template("vhost.conf.j2").render(ctx)
+            self.assertIn(f"server {expected_server};", rendered)
+            self.assertIn("keepalive 16;", rendered)
+
+            ctx["nginx_upstream_keepalive"] = 0
+            no_ka = env.get_template("vhost.conf.j2").render(ctx)
+            self.assertNotIn("upstream ", no_ka)
+            self.assertIn(f"proxy_pass {upstream};", no_ka)
+
+        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
+        assert isinstance(vhost_tasks, list)
+        assert_task = vhost_tasks[0]
+        base_vars = {
+            "nginx_vhost_name": "vaultwarden",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": ["origin.example.com"],
+            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
+            "nginx_client_max_body_size": "10M",
+            "nginx_trusted_proxies": [],
+            "nginx_real_ip_header": "X-Forwarded-For",
+            "nginx_proxy_read_timeout": "",
+            "nginx_extra_location_config": [],
+            "nginx_upstream": "http://[::1]:8000",
+            "nginx_upstream_keepalive": 16,
+            "nginx_subpath": "",
+            "nginx_certbot_enabled": False,
+            "nginx_certbot_email": "",
+        }
+        cases = (
+            ProbeCase("valid_bracketed_loopback", {}, expect_pass=True),
+            ProbeCase(
+                "valid_bracketed_unspecified",
+                {"nginx_upstream": "http://[::]:8000"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_bracketed_trailing_colon",
+                {"nginx_upstream": "http://[2001:db8::]:8000"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_bracketed_compressed",
+                {"nginx_upstream": "http://[2001:db8::1]:8000"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_bracketed_v4_mapped_with_path",
+                {"nginx_upstream": "http://[::ffff:127.0.0.1]:8000/mcp"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_https_bracketed_no_port",
+                {"nginx_upstream": "https://[2001:db8::1]"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_https_bracketed_with_port_and_path",
+                {"nginx_upstream": "https://[2001:db8::1]:8443/api"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "unbracketed_ipv6_with_port_rejected",
+                {"nginx_upstream": "http://2001:db8::1:8000"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "unbracketed_loopback_with_port_rejected",
+                {"nginx_upstream": "http://::1:8000"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "unbracketed_ipv6_no_port_rejected",
+                {"nginx_upstream": "http://2001:db8::1"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "unbracketed_https_ipv6_rejected",
+                {"nginx_upstream": "https://::1"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "unclosed_bracket_ipv6_rejected",
+                {"nginx_upstream": "http://[::1"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "empty_brackets_rejected",
+                {"nginx_upstream": "http://[]"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "malformed_bracketed_triple_colon_rejected",
+                {"nginx_upstream": "http://[2001:db8:::1]:8000"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "malformed_bracketed_double_compression_rejected",
+                {"nginx_upstream": "http://[2001:db8::1::2]:8000"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "bracketed_ipv4_rejected",
+                {"nginx_upstream": "http://[127.0.0.1]:8000"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "bracketed_ipv6_zero_port_rejected",
+                {"nginx_upstream": "http://[::1]:0"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "bracketed_ipv6_overflow_port_rejected",
+                {"nginx_upstream": "http://[::1]:65536"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+            ProbeCase(
+                "ipv4_overflow_port_rejected",
+                {"nginx_upstream": "http://127.0.0.1:65536"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream",),
+            ),
+        )
+        run_assertion_probe_batch(
+            self,
+            tasks=[assert_task],
+            base_vars=base_vars,
+            cases=cases,
+        )
+
     def test_nginx_vhost_subpath_edge_only_and_validation(self) -> None:
         env = make_jinja_env(NGINX_TEMPLATES_DIR)
         raw_defaults = load_yaml(NGINX_DEFAULTS_PATH)

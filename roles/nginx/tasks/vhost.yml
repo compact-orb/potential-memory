@@ -83,19 +83,83 @@
         directives.
     - name: nginx_upstream
       ok: >-
-        {{ nginx_upstream is string
-           and (
-             ((nginx_upstream is match('^http://unix:/[A-Za-z0-9._/-]+\Z'))
-              and ('..' not in nginx_upstream.split('unix:', 1)[1].split('/'))
-              and (not nginx_upstream.endswith('/')))
-             or ((not nginx_upstream.startswith('http://unix:'))
-                 and (nginx_upstream is match(
-                   '^https?://[A-Za-z0-9\[\]][A-Za-z0-9._:/\[\]-]*\Z'
-                 )))
-           ) }}
+        {%- set _u = nginx_upstream -%}
+        {%- set _hex = '^[0-9A-Fa-f]{1,4}\Z' -%}
+        {%- set _v4 =
+          '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}'
+          ~ '(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\Z' -%}
+        {%- if _u is not string -%}
+          false
+        {%- elif _u.startswith('http://unix:') -%}
+          {{ (_u is match('^http://unix:/[A-Za-z0-9._/-]+\Z'))
+             and ('..' not in _u.split('unix:', 1)[1].split('/'))
+             and (not _u.endswith('/')) }}
+        {%- elif _u is not match('^https?://') -%}
+          false
+        {%- else -%}
+          {%- set _rest = _u.split('://', 1)[1] -%}
+          {%- set _auth = _rest.split('/', 1)[0] -%}
+          {%- set _path = ('/' ~ _rest.split('/', 1)[1])
+            if ('/' in _rest) else '' -%}
+          {%- set _path_ok = (_path == '')
+            or (_path is match('^/[A-Za-z0-9._~/-]*\Z')) -%}
+          {%- if not _path_ok -%}
+            false
+          {%- elif _auth.startswith('[') -%}
+            {%- if ']' not in _auth -%}
+              false
+            {%- else -%}
+              {%- set _h = _auth[1:].split(']', 1)[0] -%}
+              {%- set _pp = _auth.split(']', 1)[1] -%}
+              {%- set _port_ok = (_pp == '')
+                or ((_pp is match('^:[0-9]{1,5}\Z'))
+                    and (_pp[1:] | int >= 1)
+                    and (_pp[1:] | int <= 65535)) -%}
+              {%- if (not _port_ok) or (':' not in _h) -%}
+                false
+              {%- elif '::' in _h -%}
+                {%- set _halves = _h.split('::') -%}
+                {%- set _l = _halves[0].split(':') if _halves[0] else [] -%}
+                {%- set _r = _halves[1].split(':') if _halves[1] else [] -%}
+                {%- set _has_v4 = (_r | length > 0) and ('.' in _r[-1]) -%}
+                {%- set _r_hex = _r[:-1] if _has_v4 else _r -%}
+                {%- set _groups = (_l | length) + (_r_hex | length)
+                  + (2 if _has_v4 else 0) -%}
+                {{ (_halves | length == 2)
+                   and (_groups <= 7)
+                   and ((_l | select('match', _hex) | list | length)
+                        == (_l | length))
+                   and ((_r_hex | select('match', _hex) | list | length)
+                        == (_r_hex | length))
+                   and ((not _has_v4) or (_r[-1] is match(_v4))) }}
+              {%- else -%}
+                {%- set _p = _h.split(':') -%}
+                {%- set _has_v4 = '.' in _p[-1] -%}
+                {%- set _p_hex = _p[:-1] if _has_v4 else _p -%}
+                {{ ((_has_v4 and (_p | length == 7)
+                     and (_p[-1] is match(_v4)))
+                    or ((not _has_v4) and (_p | length == 8)))
+                   and ((_p_hex | select('match', _hex) | list | length)
+                        == (_p_hex | length)) }}
+              {%- endif -%}
+            {%- endif -%}
+          {%- else -%}
+            {%- set _parts = _auth.split(':') -%}
+            {%- set _host_ok = _parts[0] is match(
+              '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z'
+            ) -%}
+            {%- set _port_ok = (_parts | length == 1)
+              or ((_parts | length == 2)
+                  and (_parts[1] is match('^[0-9]{1,5}\Z'))
+                  and (_parts[1] | int >= 1)
+                  and (_parts[1] | int <= 65535)) -%}
+            {{ _host_ok and _port_ok }}
+          {%- endif -%}
+        {%- endif -%}
       fail_msg: >-
-        Invalid nginx_upstream: must be an http://, https://, or
-        http://unix:/abs/path.sock URL without '..' or invalid characters.
+        Invalid nginx_upstream: must be an http://, https:// (with bracketed
+        IPv6 literals), or http://unix:/abs/path.sock URL without '..' or
+        invalid characters.
     - name: nginx_upstream_keepalive
       ok: >-
         {{ nginx_upstream_keepalive | string is match('^[0-9]+\Z') }}

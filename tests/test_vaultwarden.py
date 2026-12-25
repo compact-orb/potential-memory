@@ -84,6 +84,12 @@ class TestVaultwardenRole(unittest.TestCase):
         )
         self.assertIn("ENABLE_WEBSOCKET=true", disabled)
 
+        for v6_host in ("::1", "2001:db8::1", "::ffff:127.0.0.1"):
+            ctx["vaultwarden_rocket_address"] = v6_host
+            v6_rendered = env.get_template("vaultwarden.conf.j2").render(ctx)
+            self.assertIn(f"ROCKET_ADDRESS={v6_host}\n", v6_rendered)
+            self.assertNotIn(f"ROCKET_ADDRESS=[{v6_host}]", v6_rendered)
+
     def test_vaultwarden_web_vault_folder_assertions(self) -> None:
         cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(cfg_tasks, list)
@@ -669,6 +675,40 @@ class TestVaultwardenRole(unittest.TestCase):
                 expect_pass=True,
             ),
             ProbeCase(
+                "valid_ipv6_loopback",
+                {"vaultwarden_rocket_address": "::1"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_ipv6_unspecified",
+                {"vaultwarden_rocket_address": "::"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_ipv6_trailing_double_colon",
+                {"vaultwarden_rocket_address": "2001:db8::"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_ipv6_compressed",
+                {"vaultwarden_rocket_address": "2001:db8::1"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_ipv6_v4_mapped",
+                {"vaultwarden_rocket_address": "::ffff:127.0.0.1"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_ipv6_full",
+                {
+                    "vaultwarden_rocket_address": (
+                        "2001:0db8:85a3:0000:0000:8a2e:0370:7334"
+                    )
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
                 "http_domain_rejected",
                 {"vaultwarden_domain": "http://vault.example.com"},
                 expect_pass=False,
@@ -765,6 +805,69 @@ class TestVaultwardenRole(unittest.TestCase):
             ProbeCase(
                 "non_string_rocket_address_rejected",
                 {"vaultwarden_rocket_address": 127},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "bracketed_ipv6_loopback_rejected",
+                {"vaultwarden_rocket_address": "[::1]"},
+                expect_pass=False,
+                expected_errors=(
+                    "Invalid vaultwarden_rocket_address",
+                    "without brackets or port",
+                ),
+            ),
+            ProbeCase(
+                "bracketed_ipv6_addr_rejected",
+                {"vaultwarden_rocket_address": "[2001:db8::1]"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "ipv4_with_port_rejected",
+                {"vaultwarden_rocket_address": "127.0.0.1:8000"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "hostname_with_port_rejected",
+                {"vaultwarden_rocket_address": "localhost:8000"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "triple_colon_ipv6_rejected",
+                {"vaultwarden_rocket_address": ":::"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "malformed_triple_colon_ipv6_rejected",
+                {"vaultwarden_rocket_address": "2001:db8:::1"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "double_compression_ipv6_rejected",
+                {"vaultwarden_rocket_address": "2001:db8::1::2"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "non_hex_ipv6_rejected",
+                {"vaultwarden_rocket_address": "2001:db8:g::1"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "too_many_groups_ipv6_rejected",
+                {"vaultwarden_rocket_address": "1:2:3:4:5:6:7:8:9"},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_rocket_address",),
+            ),
+            ProbeCase(
+                "bad_ipv4_mapped_octet_rejected",
+                {"vaultwarden_rocket_address": "::ffff:999.0.0.1"},
                 expect_pass=False,
                 expected_errors=("Invalid vaultwarden_rocket_address",),
             ),
@@ -914,6 +1017,94 @@ class TestVaultwardenRole(unittest.TestCase):
                         "https://vault.example.com:8443/secret"
                     ),
                     "nginx_subpath": "/secret",
+                },
+                expect_pass=True,
+            ),
+        )
+        run_assertion_probe_batch(
+            self,
+            tasks=tasks,
+            base_vars=base_vars,
+            cases=cases,
+        )
+
+    def test_configure_ipv6_upstream_formatting_and_vhost_compat(
+        self,
+    ) -> None:
+        cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
+        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
+        assert isinstance(cfg_tasks, list)
+        assert isinstance(vhost_tasks, list)
+        vhost_include = next(
+            t
+            for t in cfg_tasks
+            if isinstance(t, dict)
+            and t.get("ansible.builtin.include_role")
+            == {"name": "nginx", "tasks_from": "vhost.yml"}
+        )
+        upstream_expr = vhost_include["vars"]["nginx_upstream"]
+        vhost_assert_task = vhost_tasks[0]
+        base_vars = {
+            "vaultwarden_rocket_port": 8000,
+            "nginx_vhost_name": "vaultwarden",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": ["origin.example.com"],
+            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
+            "nginx_client_max_body_size": "525M",
+            "nginx_trusted_proxies": [],
+            "nginx_real_ip_header": "X-Forwarded-For",
+            "nginx_proxy_read_timeout": "",
+            "nginx_extra_location_config": [],
+            "nginx_upstream_keepalive": 16,
+            "nginx_subpath": "",
+            "nginx_certbot_enabled": False,
+            "nginx_certbot_email": "",
+        }
+        tasks = [
+            {
+                "name": "Compute Vaultwarden nginx_upstream",
+                "ansible.builtin.set_fact": {
+                    "nginx_upstream": upstream_expr,
+                },
+            },
+            {
+                "name": "Verify formatted nginx_upstream",
+                "ansible.builtin.assert": {
+                    "that": ["nginx_upstream == expected_upstream"]
+                },
+            },
+            vhost_assert_task,
+        ]
+        cases = (
+            ProbeCase(
+                "ipv4_unbracketed",
+                {
+                    "vaultwarden_rocket_address": "127.0.0.1",
+                    "expected_upstream": "http://127.0.0.1:8000",
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "ipv6_loopback_bracketed",
+                {
+                    "vaultwarden_rocket_address": "::1",
+                    "expected_upstream": "http://[::1]:8000",
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "ipv6_compressed_bracketed",
+                {
+                    "vaultwarden_rocket_address": "2001:db8::1",
+                    "expected_upstream": "http://[2001:db8::1]:8000",
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "ipv6_v4_mapped_bracketed",
+                {
+                    "vaultwarden_rocket_address": "::ffff:127.0.0.1",
+                    "expected_upstream": "http://[::ffff:127.0.0.1]:8000",
                 },
                 expect_pass=True,
             ),
