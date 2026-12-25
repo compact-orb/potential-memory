@@ -49,7 +49,9 @@ jobs:
             --yes \
             ansible-core \
             ansible-lint \
+            flake8 \
             gnupg \
+            mypy \
             python3-jinja2 \
             python3-yaml \
             shellcheck \

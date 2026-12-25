@@ -285,6 +285,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
                 f"NFT_RULESET={nft}\n",
                 encoding="utf-8",
             )
+
             def _few_ips(url: str) -> list[str]:
                 if "IPv6" in url:
                     return ["2400:52e0:1500::1"]

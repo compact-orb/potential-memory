@@ -70,9 +70,9 @@ class TestPmValidators(unittest.TestCase):
             "a" * 64 + ".example.com",
             ("a" * 63 + ".") * 3 + "a" * 62,
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_hostname(val))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_hostname(bad))
 
     def test_is_bare_host_or_ip(self) -> None:
         valid = (
@@ -111,9 +111,9 @@ class TestPmValidators(unittest.TestCase):
             "::ffff:999.0.0.1",
             "fe80::1%eth0",
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_bare_host_or_ip(val))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_bare_host_or_ip(bad))
 
     def test_is_ip_or_cidr_and_strict_cidr(self) -> None:
         valid_ips = ("127.0.0.1", "203.0.113.10", "::1", "2001:db8::1")
@@ -152,10 +152,10 @@ class TestPmValidators(unittest.TestCase):
             "127.0.0.1/-1",
             "/24",
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_ip_or_cidr(val))
-                self.assertFalse(pv.is_cidr(val))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_ip_or_cidr(bad))
+                self.assertFalse(pv.is_cidr(bad))
 
     def test_is_port(self) -> None:
         for val in (1, 80, 8000, 65535, "1", "8000", "65535"):
@@ -184,10 +184,10 @@ class TestPmValidators(unittest.TestCase):
             [80],
             {"port": 80},
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_port(val))
-                self.assertFalse(pv.is_port(val, min_port=0))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_port(bad))
+                self.assertFalse(pv.is_port(bad, min_port=0))
 
     def test_is_abs_path(self) -> None:
         self.assertTrue(pv.is_abs_path("/var/lib/certbot/webroot"))
@@ -261,10 +261,10 @@ class TestPmValidators(unittest.TestCase):
             "https://vault.example.com/a b",
             "https://999.999.999.999",
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_https_url(val))
-                self.assertFalse(pv.is_https_origin_url(val))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_https_url(bad))
+                self.assertFalse(pv.is_https_origin_url(bad))
 
     def test_is_nginx_upstream(self) -> None:
         valid = (
@@ -312,9 +312,9 @@ class TestPmValidators(unittest.TestCase):
             "http://unix:/run/../bad.sock",
             "http://unix:/run/dir/",
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_nginx_upstream(val))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_nginx_upstream(bad))
 
     def test_is_gcm_dns_upstream(self) -> None:
         valid = (
@@ -345,9 +345,9 @@ class TestPmValidators(unittest.TestCase):
             "1.1.1.1@853#-bad.com",
             "1.1.1.1@853#" + "a" * 250,
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_gcm_dns_upstream(val))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_gcm_dns_upstream(bad))
 
     def test_is_sequence_and_is_list_of(self) -> None:
         self.assertTrue(pv.is_sequence([]))
@@ -404,9 +404,9 @@ class TestPmValidators(unittest.TestCase):
             "a" * 64 + ".internal",
             ("a" * 63 + ".") * 3 + "a" * 62,
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_gcm_dns_domain(val))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_gcm_dns_domain(bad))
 
     def test_is_subpath(self) -> None:
         for val in ("/mcp", "/vault", "/a/b-c_1.~2"):
@@ -429,10 +429,10 @@ class TestPmValidators(unittest.TestCase):
             "/bad;subpath",
             "/has space",
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_subpath(val))
-                self.assertFalse(pv.is_subpath(val, allow_empty=True))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_subpath(bad))
+                self.assertFalse(pv.is_subpath(bad, allow_empty=True))
 
     def test_is_nginx_location_path(self) -> None:
         for val in ("", "/v1/", "/api/v1/", "/a-b_1.~2/"):
@@ -451,9 +451,9 @@ class TestPmValidators(unittest.TestCase):
             "/../",
             "/bad;path/",
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_nginx_location_path(val))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_nginx_location_path(bad))
 
     def test_is_env_map(self) -> None:
         for val in (
@@ -474,9 +474,9 @@ class TestPmValidators(unittest.TestCase):
             {"GOOD_KEY": "a\nb"},
             {"GOOD_KEY": "a\rb"},
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_env_map(val))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_env_map(bad))
 
     def test_is_http_redirect_code(self) -> None:
         for val in (301, 302, 307, 308, "301", "302", "307", "308"):
@@ -496,9 +496,9 @@ class TestPmValidators(unittest.TestCase):
             None,
             [302],
         )
-        for val in invalid:
-            with self.subTest(invalid=val):
-                self.assertFalse(pv.is_http_redirect_code(val))
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_http_redirect_code(bad))
 
 
 if __name__ == "__main__":

@@ -74,6 +74,14 @@ check_shell_scripts() {
 }
 
 check_python_tests() {
+    if ! command -v flake8 >/dev/null 2>&1; then
+        echo "ERROR: flake8 is required" >&2
+        return 1
+    fi
+    if ! command -v mypy >/dev/null 2>&1; then
+        echo "ERROR: mypy is required" >&2
+        return 1
+    fi
     local py_bin
     py_bin="$(find_yaml_python)"
     local -a py_files=()
@@ -108,6 +116,13 @@ check_python_tests() {
         return "${rc}"
     fi
     check_line_length "${py_files[@]}"
+    flake8 --max-line-length=80 "${py_files[@]}"
+    mypy \
+        --ignore-missing-imports \
+        --explicit-package-bases \
+        --disable-error-code=import-untyped \
+        --cache-dir=/dev/null \
+        "${py_files[@]}"
     echo "Checked ${#py_files[@]} Python files."
 }
 

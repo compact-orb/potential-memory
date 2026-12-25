@@ -1103,7 +1103,8 @@ class TestNginxVhostRole(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            for extra_args in ([], ["--check", "--diff"]):
+            extra_arg_sets: tuple[list[str], ...] = ([], ["--check", "--diff"])
+            for extra_args in extra_arg_sets:
                 with self.subTest(args=extra_args):
                     res = subprocess.run(
                         [

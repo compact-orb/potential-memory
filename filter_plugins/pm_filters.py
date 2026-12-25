@@ -56,7 +56,7 @@ def parse_nginx_upstream(
         )
     if isinstance(keepalive, bool):
         raise TypeError("keepalive must be an integer, not bool")
-    keepalive_count = int(keepalive)  # type: ignore[arg-type]
+    keepalive_count = int(keepalive)  # type: ignore[call-overload]
 
     upstream_name = (
         vhost_name.replace("-", "_").replace(".", "_") + "_backend"
