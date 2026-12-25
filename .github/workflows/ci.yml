@@ -161,6 +161,6 @@ jobs:
             else
               echo "::error::Shared ansible_pull files differ from" \
                 "compact-orb/solid-octo-couscous"
+              exit 1
             fi
-            exit 1
           fi
