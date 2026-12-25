@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import ipaddress
 import json
@@ -14,6 +15,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 DEFAULT_CONFIG = Path("/etc/nginx/edge-firewall.conf")
@@ -122,8 +124,15 @@ def fetch_json_list(
     raise RuntimeError(f"Failed to fetch {url}: {last_err}")
 
 
-def parse_networks(
-    entries: list[str], *, family: int | None = None
+def _parse_network_list(
+    entries: list[str],
+    *,
+    family: int | None = None,
+    strict: bool = False,
+    validator: Callable[
+        [ipaddress.IPv4Network | ipaddress.IPv6Network, str], None
+    ]
+    | None = None,
 ) -> tuple[list[ipaddress.IPv4Network], list[ipaddress.IPv6Network]]:
     v4: list[ipaddress.IPv4Network] = []
     v6: list[ipaddress.IPv6Network] = []
@@ -131,11 +140,13 @@ def parse_networks(
         item = raw.strip()
         if not item:
             continue
-        net = ipaddress.ip_network(item, strict=False)
+        net = ipaddress.ip_network(item, strict=strict)
         if family is not None and net.version != family:
             raise ValueError(
                 f"Expected IPv{family} address/CIDR, got {item!r}"
             )
+        if validator is not None:
+            validator(net, item)
         if isinstance(net, ipaddress.IPv4Network):
             v4.append(net)
         else:
@@ -144,6 +155,12 @@ def parse_networks(
         list(ipaddress.collapse_addresses(v4)),
         list(ipaddress.collapse_addresses(v6)),
     )
+
+
+def parse_networks(
+    entries: list[str], *, family: int | None = None
+) -> tuple[list[ipaddress.IPv4Network], list[ipaddress.IPv6Network]]:
+    return _parse_network_list(entries, family=family, strict=False)
 
 
 def _validate_bunny_network(
@@ -188,27 +205,16 @@ def parse_bunny_networks(
     family: int | None = None,
     enforce_min_prefix: bool = True,
 ) -> tuple[list[ipaddress.IPv4Network], list[ipaddress.IPv6Network]]:
-    v4: list[ipaddress.IPv4Network] = []
-    v6: list[ipaddress.IPv6Network] = []
-    for raw in entries:
-        item = raw.strip()
-        if not item:
-            continue
-        net = ipaddress.ip_network(item, strict=True)
-        if family is not None and net.version != family:
-            raise ValueError(
-                f"Expected IPv{family} address/CIDR, got {item!r}"
-            )
+    def _validate(
+        net: ipaddress.IPv4Network | ipaddress.IPv6Network,
+        raw_item: str,
+    ) -> None:
         _validate_bunny_network(
-            net, item, enforce_min_prefix=enforce_min_prefix
+            net, raw_item, enforce_min_prefix=enforce_min_prefix
         )
-        if isinstance(net, ipaddress.IPv4Network):
-            v4.append(net)
-        else:
-            v6.append(net)
-    return (
-        list(ipaddress.collapse_addresses(v4)),
-        list(ipaddress.collapse_addresses(v6)),
+
+    return _parse_network_list(
+        entries, family=family, strict=True, validator=_validate
     )
 
 
@@ -300,7 +306,10 @@ def render_nft_ruleset(
     return "\n".join(lines) + "\n"
 
 
-def atomic_write(path: Path, content: str, mode: int = 0o644) -> None:
+@contextlib.contextmanager
+def _staged_temp_file(
+    path: Path, content: str, mode: int = 0o644
+) -> Iterator[str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", dir=str(path.parent)
@@ -311,13 +320,18 @@ def atomic_write(path: Path, content: str, mode: int = 0o644) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
-    except Exception:
+        yield tmp_name
+    except BaseException:
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
         raise
+
+
+def atomic_write(path: Path, content: str, mode: int = 0o644) -> None:
+    with _staged_temp_file(path, content, mode=mode) as tmp_name:
+        os.replace(tmp_name, path)
 
 
 def _nginx_is_active() -> bool:
@@ -342,15 +356,33 @@ def _rollback_nginx_files(
     old_geo: str | None,
     realip_path: Path,
     old_realip: str | None,
-) -> None:
+) -> list[tuple[Path, OSError]]:
+    failures: list[tuple[Path, OSError]] = []
     for path, old_content in (
         (geo_path, old_geo),
         (realip_path, old_realip),
     ):
         try:
             _restore_file(path, old_content)
-        except OSError:
-            pass
+        except OSError as exc:
+            failures.append((path, exc))
+            print(
+                f"WARNING: failed to restore {path} during rollback: {exc}",
+                file=sys.stderr,
+            )
+    return failures
+
+
+def _format_nginx_rollback_error(
+    action: str, stderr: str, failures: list[tuple[Path, OSError]]
+) -> str:
+    if not failures:
+        return f"{action}; rolled back:\n{stderr}"
+    failed_paths = ", ".join(str(path) for path, _ in failures)
+    return (
+        f"{action}; rollback incomplete "
+        f"(failed to restore: {failed_paths}):\n{stderr}"
+    )
 
 
 def update_nginx_files(
@@ -370,38 +402,42 @@ def update_nginx_files(
     try:
         atomic_write(geo_path, geo_text)
         atomic_write(realip_path, realip_text)
-    except OSError:
-        _rollback_nginx_files(geo_path, old_geo, realip_path, old_realip)
-        raise
-
-    if _nginx_is_active():
-        test = subprocess.run(
-            ["nginx", "-t"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if test.returncode != 0:
-            _rollback_nginx_files(geo_path, old_geo, realip_path, old_realip)
-            raise RuntimeError(
-                f"nginx -t failed; rolled back:\n{test.stderr}"
+        if _nginx_is_active():
+            test = subprocess.run(
+                ["nginx", "-t"],
+                capture_output=True,
+                text=True,
+                check=False,
             )
-        try:
+            if test.returncode != 0:
+                failures = _rollback_nginx_files(
+                    geo_path, old_geo, realip_path, old_realip
+                )
+                raise RuntimeError(
+                    _format_nginx_rollback_error(
+                        "nginx -t failed", test.stderr, failures
+                    )
+                )
             reload_res = subprocess.run(
                 ["systemctl", "reload", "nginx.service"],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-        except OSError:
-            _rollback_nginx_files(geo_path, old_geo, realip_path, old_realip)
-            raise
-        if reload_res.returncode != 0:
-            _rollback_nginx_files(geo_path, old_geo, realip_path, old_realip)
-            raise RuntimeError(
-                "systemctl reload nginx.service failed; rolled back:\n"
-                f"{reload_res.stderr}"
-            )
+            if reload_res.returncode != 0:
+                failures = _rollback_nginx_files(
+                    geo_path, old_geo, realip_path, old_realip
+                )
+                raise RuntimeError(
+                    _format_nginx_rollback_error(
+                        "systemctl reload nginx.service failed",
+                        reload_res.stderr,
+                        failures,
+                    )
+                )
+    except OSError:
+        _rollback_nginx_files(geo_path, old_geo, realip_path, old_realip)
+        raise
     return True
 
 
@@ -411,16 +447,7 @@ def update_nftables(nft_path: Path, ruleset_text: str) -> bool:
         if old_text == ruleset_text:
             return False
 
-    nft_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{nft_path.name}.", dir=str(nft_path.parent)
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(ruleset_text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp_name, 0o644)
+    with _staged_temp_file(nft_path, ruleset_text, mode=0o644) as tmp_name:
         check = subprocess.run(
             ["nft", "-c", "-f", tmp_name],
             capture_output=True,
@@ -438,12 +465,6 @@ def update_nftables(nft_path: Path, ruleset_text: str) -> bool:
         if apply_res.returncode != 0:
             raise RuntimeError(f"nft -f failed:\n{apply_res.stderr}")
         os.replace(tmp_name, nft_path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
     return True
 
 
