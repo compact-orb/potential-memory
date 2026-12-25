@@ -20,6 +20,8 @@ DEFAULT_CONFIG = Path("/etc/nginx/edge-firewall.conf")
 DEFAULT_V4_URL = "https://api.bunny.net/system/edgeserverlist"
 DEFAULT_V6_URL = "https://api.bunny.net/system/edgeserverlist/IPv6"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MIN_BUNNY_IPV4_PREFIX = 24
+MIN_BUNNY_IPV6_PREFIX = 48
 
 ALLOWED_KEYS = frozenset(
     {
@@ -144,6 +146,58 @@ def parse_networks(
     )
 
 
+def _validate_bunny_network(
+    net: ipaddress.IPv4Network | ipaddress.IPv6Network, raw_item: str
+) -> None:
+    min_prefix = (
+        MIN_BUNNY_IPV4_PREFIX
+        if isinstance(net, ipaddress.IPv4Network)
+        else MIN_BUNNY_IPV6_PREFIX
+    )
+    if net.prefixlen < min_prefix:
+        raise ValueError(
+            f"Bunny feed IPv{net.version} CIDR prefix too broad "
+            f"(< /{min_prefix}): {raw_item!r}"
+        )
+    if (
+        not net.is_global
+        or net.is_private
+        or net.is_loopback
+        or net.is_link_local
+        or net.is_multicast
+        or net.is_reserved
+        or net.is_unspecified
+    ):
+        raise ValueError(
+            f"Bunny feed CIDR is not a public global network: {raw_item!r}"
+        )
+
+
+def parse_bunny_networks(
+    entries: list[str], *, family: int | None = None
+) -> tuple[list[ipaddress.IPv4Network], list[ipaddress.IPv6Network]]:
+    v4: list[ipaddress.IPv4Network] = []
+    v6: list[ipaddress.IPv6Network] = []
+    for raw in entries:
+        item = raw.strip()
+        if not item:
+            continue
+        net = ipaddress.ip_network(item, strict=True)
+        if family is not None and net.version != family:
+            raise ValueError(
+                f"Expected IPv{family} address/CIDR, got {item!r}"
+            )
+        _validate_bunny_network(net, item)
+        if isinstance(net, ipaddress.IPv4Network):
+            v4.append(net)
+        else:
+            v6.append(net)
+    return (
+        list(ipaddress.collapse_addresses(v4)),
+        list(ipaddress.collapse_addresses(v6)),
+    )
+
+
 def read_cached_geo(
     geo_path: Path,
 ) -> tuple[list[ipaddress.IPv4Network], list[ipaddress.IPv6Network]]:
@@ -156,7 +210,7 @@ def read_cached_geo(
             continue
         token = line.split()[0]
         entries.append(token)
-    return parse_networks(entries)
+    return parse_bunny_networks(entries)
 
 
 def render_bunny_geo(
@@ -455,8 +509,8 @@ def main(argv: list[str] | None = None) -> int:
             if bunny_enabled and not args.skip_fetch:
                 raw_v4 = fetch_json_list(v4_url)
                 raw_v6 = fetch_json_list(v6_url)
-                bunny_v4, _ = parse_networks(raw_v4, family=4)
-                _, bunny_v6 = parse_networks(raw_v6, family=6)
+                bunny_v4, _ = parse_bunny_networks(raw_v4, family=4)
+                _, bunny_v6 = parse_bunny_networks(raw_v6, family=6)
                 if len(bunny_v4) < min_v4 or len(bunny_v6) < min_v6:
                     raise RuntimeError(
                         f"Bunny IP sanity floor failed: "

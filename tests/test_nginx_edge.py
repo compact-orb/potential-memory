@@ -284,7 +284,9 @@ class TestUpdateBunnyIps(unittest.TestCase):
                 encoding="utf-8",
             )
             def _few_ips(url: str) -> list[str]:
-                return ["2001:db8::1"] if "IPv6" in url else ["198.51.100.1"]
+                if "IPv6" in url:
+                    return ["2400:52e0:1500::1"]
+                return ["89.187.188.1"]
 
             with mock.patch.object(mod, "fetch_json_list", _few_ips):
                 with self.assertRaisesRegex(RuntimeError, "sanity floor"):
@@ -683,6 +685,272 @@ class TestUpdateBunnyIps(unittest.TestCase):
                     check_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB
                 )
                 fcntl.flock(check_handle.fileno(), fcntl.LOCK_UN)
+
+    def test_parse_bunny_networks_rejects_invalid_and_non_public_cidrs(
+        self,
+    ) -> None:
+        mod = _load_module()
+        v4_bad = [
+            "0.0.0.0/0",
+            "0.0.0.0/32",
+            "1.0.0.0/8",
+            "89.187.188.0/23",
+            "1.2.3.4/24",
+            "185.93.2.1/24",
+            "10.0.0.0/8",
+            "10.0.0.1/32",
+            "172.16.0.0/24",
+            "192.168.1.0/24",
+            "100.64.0.0/24",
+            "127.0.0.1/32",
+            "169.254.1.1/32",
+            "224.0.0.1/32",
+            "240.0.0.1/32",
+            "198.51.100.1",
+            "2400:52e0:1500::1",
+            "not-an-ip",
+            "999.999.999.999",
+        ]
+        for bad in v4_bad:
+            with self.subTest(family=4, entry=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    mod.parse_bunny_networks([bad], family=4)
+                self.assertIn(bad, str(ctx.exception))
+
+        v6_bad = [
+            "::/0",
+            "::/128",
+            "2a02:6ea0::/47",
+            "2a02:6ea0::1/48",
+            "fc00::/7",
+            "fd00::1/128",
+            "::1/128",
+            "fe80::1/128",
+            "ff02::1/128",
+            "2001:db8::1",
+            "89.187.188.1",
+            "not-an-ipv6",
+        ]
+        for bad in v6_bad:
+            with self.subTest(family=6, entry=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    mod.parse_bunny_networks([bad], family=6)
+                self.assertIn(bad, str(ctx.exception))
+
+        v4_ok, v6_empty = mod.parse_bunny_networks(
+            ["89.187.188.1", "89.187.189.0/24"], family=4
+        )
+        self.assertEqual(
+            v4_ok,
+            [
+                ipaddress.IPv4Network("89.187.188.1/32"),
+                ipaddress.IPv4Network("89.187.189.0/24"),
+            ],
+        )
+        self.assertEqual(v6_empty, [])
+
+        v4_empty, v6_ok = mod.parse_bunny_networks(
+            ["2400:52e0:1500::1", "2a02:6ea0::/48"], family=6
+        )
+        self.assertEqual(v4_empty, [])
+        self.assertEqual(
+            v6_ok,
+            [
+                ipaddress.IPv6Network("2400:52e0:1500::1/128"),
+                ipaddress.IPv6Network("2a02:6ea0::/48"),
+            ],
+        )
+
+    def test_poisoned_remote_feed_fails_closed_without_modifying_files(
+        self,
+    ) -> None:
+        mod = _load_module()
+        bad_cases = [
+            (4, "0.0.0.0/0"),
+            (4, "1.0.0.0/8"),
+            (4, "89.187.188.0/23"),
+            (4, "1.2.3.4/24"),
+            (4, "10.0.0.0/8"),
+            (4, "127.0.0.1/32"),
+            (4, "169.254.1.1/32"),
+            (4, "224.0.0.1/32"),
+            (4, "240.0.0.1/32"),
+            (6, "::/0"),
+            (6, "2a02:6ea0::/47"),
+            (6, "fc00::/7"),
+            (6, "::1/128"),
+            (6, "fe80::1/128"),
+            (6, "ff02::1/128"),
+        ]
+        for family, bad_entry in bad_cases:
+            with self.subTest(family=family, bad_entry=bad_entry):
+                with tempfile.TemporaryDirectory() as tmp_str:
+                    tmp = Path(tmp_str)
+                    geo = tmp / "bunny-geo.conf"
+                    realip = tmp / "bunny-realip.conf"
+                    nft = tmp / "edge.nft"
+                    geo.write_text("OLD GEO\n", encoding="utf-8")
+                    realip.write_text("OLD REALIP\n", encoding="utf-8")
+                    nft.write_text("OLD NFT\n", encoding="utf-8")
+                    cfg = tmp / "edge.conf"
+                    cfg.write_text(
+                        "BUNNY_ENABLED=true\n"
+                        "FIREWALL_ENABLED=true\n"
+                        "FIREWALL_ALLOW_BUNNY=true\n"
+                        "MIN_IPV4_COUNT=2\n"
+                        "MIN_IPV6_COUNT=2\n"
+                        f"NGINX_BUNNY_GEO={geo}\n"
+                        f"NGINX_BUNNY_REALIP={realip}\n"
+                        f"NFT_RULESET={nft}\n",
+                        encoding="utf-8",
+                    )
+
+                    def _poisoned_fetch(
+                        url: str,
+                        bad_fam: int = family,
+                        bad_val: str = bad_entry,
+                    ) -> list[str]:
+                        if "IPv6" in url:
+                            ips = [
+                                "2400:52e0:1500::1",
+                                "2400:52e0:1500::2",
+                            ]
+                            if bad_fam == 6:
+                                ips.append(bad_val)
+                            return ips
+                        ips = ["89.187.188.1", "89.187.188.2"]
+                        if bad_fam == 4:
+                            ips.append(bad_val)
+                        return ips
+
+                    with (
+                        mock.patch.object(
+                            mod, "fetch_json_list", _poisoned_fetch
+                        ),
+                        mock.patch.object(
+                            mod.subprocess,
+                            "run",
+                            side_effect=AssertionError(
+                                "must fail closed before nginx/nft commands"
+                            ),
+                        ),
+                    ):
+                        with self.assertRaises(ValueError) as ctx:
+                            mod.main(["--config", str(cfg)])
+                    self.assertIn(bad_entry, str(ctx.exception))
+                    self.assertEqual(
+                        geo.read_text(encoding="utf-8"), "OLD GEO\n"
+                    )
+                    self.assertEqual(
+                        realip.read_text(encoding="utf-8"), "OLD REALIP\n"
+                    )
+                    self.assertEqual(
+                        nft.read_text(encoding="utf-8"), "OLD NFT\n"
+                    )
+
+    def test_skip_fetch_rejects_invalid_cached_geo_and_preserves_nft(
+        self,
+    ) -> None:
+        mod = _load_module()
+        bad_cached_entries = [
+            "0.0.0.0/0",
+            "89.187.188.0/23",
+            "1.2.3.4/24",
+            "10.0.0.1/32",
+            "127.0.0.1/32",
+            "::/0",
+            "2a02:6ea0::/47",
+            "fe80::1/128",
+            "not-an-ip",
+        ]
+        for bad_entry in bad_cached_entries:
+            with self.subTest(bad_entry=bad_entry):
+                with tempfile.TemporaryDirectory() as tmp_str:
+                    tmp = Path(tmp_str)
+                    geo = tmp / "bunny-geo.conf"
+                    realip = tmp / "bunny-realip.conf"
+                    nft = tmp / "edge.nft"
+                    geo.write_text(
+                        "# cached\n"
+                        "89.187.188.1/32 1;\n"
+                        f"{bad_entry} 1;\n",
+                        encoding="utf-8",
+                    )
+                    nft.write_text("OLD NFT\n", encoding="utf-8")
+                    cfg = tmp / "edge.conf"
+                    cfg.write_text(
+                        "BUNNY_ENABLED=true\n"
+                        "FIREWALL_ENABLED=true\n"
+                        "FIREWALL_ALLOW_BUNNY=true\n"
+                        f"NGINX_BUNNY_GEO={geo}\n"
+                        f"NGINX_BUNNY_REALIP={realip}\n"
+                        f"NFT_RULESET={nft}\n",
+                        encoding="utf-8",
+                    )
+                    with (
+                        mock.patch.object(
+                            mod,
+                            "fetch_json_list",
+                            side_effect=AssertionError("must not fetch"),
+                        ),
+                        mock.patch.object(
+                            mod.subprocess,
+                            "run",
+                            side_effect=AssertionError(
+                                "must not run nft on bad cache"
+                            ),
+                        ),
+                    ):
+                        with self.assertRaises(ValueError) as ctx:
+                            mod.main(["--config", str(cfg), "--skip-fetch"])
+                    self.assertIn(bad_entry, str(ctx.exception))
+                    self.assertEqual(
+                        nft.read_text(encoding="utf-8"), "OLD NFT\n"
+                    )
+
+    def test_extra_cidrs_allows_private_and_lan_cidrs(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            nft = tmp / "edge.nft"
+            cfg = tmp / "edge.conf"
+            cfg.write_text(
+                "BUNNY_ENABLED=true\n"
+                "FIREWALL_ENABLED=true\n"
+                "FIREWALL_ALLOW_BUNNY=true\n"
+                "EXTRA_CIDRS=10.0.0.0/8, 192.168.1.10, fd00::/48\n"
+                "MIN_IPV4_COUNT=1\n"
+                "MIN_IPV6_COUNT=1\n"
+                f"NGINX_BUNNY_GEO={geo}\n"
+                f"NGINX_BUNNY_REALIP={realip}\n"
+                f"NFT_RULESET={nft}\n",
+                encoding="utf-8",
+            )
+
+            def _public_fetch(url: str) -> list[str]:
+                if "IPv6" in url:
+                    return ["2400:52e0:1500::1"]
+                return ["89.187.188.1"]
+
+            with (
+                mock.patch.object(mod, "fetch_json_list", _public_fetch),
+                mock.patch.object(
+                    mod.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, "", ""),
+                ),
+            ):
+                rc = mod.main(["--config", str(cfg)])
+
+            self.assertEqual(rc, 0)
+            nft_txt = nft.read_text(encoding="utf-8")
+            self.assertIn("10.0.0.0/8", nft_txt)
+            self.assertIn("192.168.1.10/32", nft_txt)
+            self.assertIn("fd00::/48", nft_txt)
+            self.assertIn("89.187.188.1/32", nft_txt)
+            self.assertIn("2400:52e0:1500::1/128", nft_txt)
 
 
 if __name__ == "__main__":
