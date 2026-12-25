@@ -136,6 +136,15 @@ class TestTrustBinpkgKey(unittest.TestCase):
         self.assertIn("--homedir=DIR", res.stdout)
         self.assertIn("--key-file=PATH", res.stdout)
 
+    def test_help_with_trailing_arguments_exits_two(self) -> None:
+        for args in (["--help", "--extra"], ["-h", "extra"]):
+            with self.subTest(args=args):
+                res = self._run_script(args)
+                self.assertEqual(res.returncode, 2)
+                self.assertEqual(res.stdout, "")
+                self.assertIn("Unexpected argument", res.stderr)
+                self.assertIn("Usage: trust-binpkg-key.sh", res.stderr)
+
     def test_unknown_argument_exits_two(self) -> None:
         res = self._run_script(["--bogus"])
         self.assertEqual(res.returncode, 2)
@@ -323,7 +332,38 @@ class TestTrustBinpkgKey(unittest.TestCase):
             ],
             extra_path=self.mock_bin,
         )
-        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stdout, "")
+        self.assertIn("gpg:", res.stderr)
+        self.assertIn("Failed to import OpenPGP key", res.stderr)
+        log_text = log_file.read_text(encoding="utf-8")
+        self.assertIn(
+            f"--homedir {self.gnupg_dir} --kill all",
+            log_text,
+        )
+
+    def test_gpg_import_failure_with_empty_output_exits_one(self) -> None:
+        log_file = self._install_gpgconf_spy()
+        key_file = self.tmp / "fake.asc"
+        key_file.write_text("dummy\n", encoding="utf-8")
+        gpg_mock = self.mock_bin / "gpg"
+        gpg_mock.write_text(
+            "#!/usr/bin/env bash\n"
+            "exit 2\n",
+            encoding="utf-8",
+        )
+        gpg_mock.chmod(0o755)
+
+        res = self._run_script(
+            [
+                f"--homedir={self.gnupg_dir}",
+                f"--key-file={key_file}",
+            ],
+            extra_path=self.mock_bin,
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stdout, "")
+        self.assertIn("ERROR: Failed to import OpenPGP key", res.stderr)
         log_text = log_file.read_text(encoding="utf-8")
         self.assertIn(
             f"--homedir {self.gnupg_dir} --kill all",
@@ -414,7 +454,7 @@ class TestPortageOverlays(unittest.TestCase):
             "# dependencies required by config/packages/* and "
             "automatic-journey\n"
             "# profiles. Keep synchronized with\n"
-            "# fluffy-couscous/portage/install/package.unmask/overlays.\n"
+            "# fluffy-couscous/portage/stage3/package.unmask/overlays.\n"
             "\n"
             "# ::guru\n"
             "dev-libs/nanopb::guru\n"

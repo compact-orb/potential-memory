@@ -117,10 +117,35 @@ class TestAnsiblePullCheck(unittest.TestCase):
         self.assertIn("Usage: ansible-pull-check.sh", res.stdout)
         self.assertIn("ExecCondition=", res.stdout)
 
+    def test_help_with_trailing_arguments_exits_two(self) -> None:
+        for args in (("--help", "--extra"), ("-h", "extra")):
+            with self.subTest(args=args):
+                res = self._run_check(*args)
+                self.assertEqual(res.returncode, 2)
+                self.assertEqual(res.stdout, "")
+                self.assertIn("Unexpected argument", res.stderr)
+                self.assertIn("Usage: ansible-pull-check.sh", res.stderr)
+
     def test_unknown_argument_exits_two(self) -> None:
         res = self._run_check("--bogus=1")
         self.assertEqual(res.returncode, 2)
         self.assertIn("Unknown argument", res.stderr)
+        self.assertIn("Usage: ansible-pull-check.sh", res.stderr)
+
+    def test_invalid_option_values_exit_two(self) -> None:
+        bad_args = (
+            "--directory=",
+            "--directory=-bad",
+            "--url=",
+            "--url=-bad",
+        )
+        for arg in bad_args:
+            with self.subTest(arg=arg):
+                res = self._run_check(arg)
+                self.assertEqual(res.returncode, 2)
+                self.assertEqual(res.stdout, "")
+                self.assertIn("ERROR: Invalid", res.stderr)
+                self.assertIn("Usage: ansible-pull-check.sh", res.stderr)
 
     def test_missing_directory_exits_zero(self) -> None:
         missing = self.tmp / "does-not-exist"
