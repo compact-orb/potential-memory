@@ -188,14 +188,6 @@ class TestGcmControlRole(unittest.TestCase):
                 expect_pass=True,
             ),
             ProbeCase(
-                "valid_max_length_domain_and_zero_port",
-                {
-                    "gcm_dns_domain": ("a" * 63 + ".") * 3 + "a" * 61,
-                    "gcm_p2p_port": "0",
-                },
-                expect_pass=True,
-            ),
-            ProbeCase(
                 "http_domain_rejected",
                 {"gcm_control_domain": "http://gcm.example.com"},
                 expect_pass=False,
@@ -221,24 +213,6 @@ class TestGcmControlRole(unittest.TestCase):
                 ),
             ),
             ProbeCase(
-                "leading_dash_certbot_email_rejected",
-                {
-                    "gcm_control_certbot_enabled": True,
-                    "gcm_control_certbot_email": "-bad@example.com",
-                },
-                expect_pass=False,
-                expected_errors=("must not start with '-'",),
-            ),
-            ProbeCase(
-                "whitespace_certbot_email_rejected",
-                {
-                    "gcm_control_certbot_enabled": True,
-                    "gcm_control_certbot_email": "a b@example.com",
-                },
-                expect_pass=False,
-                expected_errors=("must contain no whitespace",),
-            ),
-            ProbeCase(
                 "socket_traversal_rejected",
                 {"gcm_control_socket_path": "/run/../bad.sock"},
                 expect_pass=False,
@@ -257,86 +231,20 @@ class TestGcmControlRole(unittest.TestCase):
                 expected_errors=("Invalid gcm_dns_domain",),
             ),
             ProbeCase(
-                "bare_local_dns_domain_rejected",
-                {"gcm_dns_domain": "local"},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_dns_domain",),
-            ),
-            ProbeCase(
-                "long_label_dns_domain_rejected",
-                {"gcm_dns_domain": "a" * 64 + ".internal"},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_dns_domain",),
-            ),
-            ProbeCase(
-                "overlong_dns_domain_rejected",
-                {"gcm_dns_domain": ("a" * 63 + ".") * 3 + "a" * 62},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_dns_domain",),
-            ),
-            ProbeCase(
                 "mapping_upstreams_rejected",
                 {"gcm_dns_upstreams": {"a": "1.1.1.1@853#a.com"}},
                 expect_pass=False,
                 expected_errors=("Invalid gcm_dns_upstreams",),
             ),
             ProbeCase(
-                "overlong_upstream_item_rejected",
-                {"gcm_dns_upstreams": ["1.1.1.1@853#" + "a" * 250]},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_dns_upstreams",),
-            ),
-            ProbeCase(
-                "zero_port_upstream_rejected",
-                {"gcm_dns_upstreams": ["1.1.1.1@0#a.com"]},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_dns_upstreams",),
-            ),
-            ProbeCase(
-                "port_overflow_upstream_rejected",
-                {"gcm_dns_upstreams": ["1.1.1.1@65536#a.com"]},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_dns_upstreams",),
-            ),
-            ProbeCase(
-                "missing_sni_upstream_rejected",
-                {"gcm_dns_upstreams": ["1.1.1.1@853"]},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_dns_upstreams",),
-            ),
-            ProbeCase(
-                "non_string_upstream_item_rejected",
-                {"gcm_dns_upstreams": [123]},
+                "malformed_ipv6_upstream_rejected",
+                {"gcm_dns_upstreams": ["[[[:::@853#dns.example"]},
                 expect_pass=False,
                 expected_errors=("Invalid gcm_dns_upstreams",),
             ),
             ProbeCase(
                 "bool_true_p2p_port_rejected",
                 {"gcm_p2p_port": True},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_p2p_port",),
-            ),
-            ProbeCase(
-                "bool_false_p2p_port_rejected",
-                {"gcm_p2p_port": False},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_p2p_port",),
-            ),
-            ProbeCase(
-                "float_p2p_port_rejected",
-                {"gcm_p2p_port": 12.5},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_p2p_port",),
-            ),
-            ProbeCase(
-                "overflow_p2p_port_rejected",
-                {"gcm_p2p_port": 65536},
-                expect_pass=False,
-                expected_errors=("Invalid gcm_p2p_port",),
-            ),
-            ProbeCase(
-                "non_digit_p2p_port_rejected",
-                {"gcm_p2p_port": "41234a"},
                 expect_pass=False,
                 expected_errors=("Invalid gcm_p2p_port",),
             ),

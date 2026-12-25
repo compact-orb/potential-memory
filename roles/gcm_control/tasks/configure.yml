@@ -6,40 +6,25 @@
     fail_msg: "{{ item.fail_msg }}"
   loop:
     - name: gcm_control_domain
-      ok: >-
-        {{ gcm_control_domain is string
-           and (gcm_control_domain is match('^https://[^\s]+\Z'))
-           and ((gcm_control_domain | ansible.builtin.urlsplit('hostname'))
-                is string)
-           and ((gcm_control_domain | ansible.builtin.urlsplit('hostname'))
-                is match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z')) }}
+      ok: "{{ gcm_control_domain is pm_https_url }}"
       fail_msg: >-
         Invalid gcm_control_domain: must be an https:// URL with a valid
         hostname.
     - name: gcm_control_origin_domain
-      ok: >-
-        {{ gcm_control_origin_domain is string
-           and (gcm_control_origin_domain is match(
-             '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z'
-           )) }}
+      ok: "{{ gcm_control_origin_domain is pm_hostname }}"
       fail_msg: >-
         Invalid gcm_control_origin_domain: must be a valid hostname.
     - name: gcm_control_certbot_email
       ok: >-
         {{ (not (gcm_control_certbot_enabled | bool))
-           or ((gcm_control_certbot_email is string)
-               and (gcm_control_certbot_email | length > 0)
-               and (gcm_control_certbot_email is match('^[^-\s][^\s]*\Z'))) }}
+           or (gcm_control_certbot_email is pm_certbot_email) }}
       fail_msg: >-
         Invalid gcm_control_certbot_email: required when
         gcm_control_certbot_enabled is true, must contain no whitespace, and
         must not start with '-'.
     - name: gcm_control_socket_path
       ok: >-
-        {{ gcm_control_socket_path is string
-           and (gcm_control_socket_path is match('^/[A-Za-z0-9._/-]+\Z'))
-           and ('..' not in gcm_control_socket_path.split('/'))
-           and (not gcm_control_socket_path.endswith('/')) }}
+        {{ gcm_control_socket_path is pm_abs_path(allow_trailing_slash=false) }}
       fail_msg: >-
         Invalid gcm_control_socket_path: must be an absolute socket path
         without '..' or a trailing '/'.
@@ -58,34 +43,13 @@
         domain up to 253 characters.
     - name: gcm_dns_upstreams
       ok: >-
-        {{ gcm_dns_upstreams is sequence
-           and gcm_dns_upstreams is not string
-           and gcm_dns_upstreams is not mapping
-           and (gcm_dns_upstreams | length > 0)
-           and ((gcm_dns_upstreams | select('string') | list | length)
-                == (gcm_dns_upstreams | length))
-           and ((gcm_dns_upstreams | map('length') | max) <= 256)
-           and ((gcm_dns_upstreams
-                 | select(
-                   'regex',
-                   '\A[0-9A-Fa-f:.\[\]]+@'
-                   ~ '(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}'
-                   ~ '|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])#'
-                   ~ '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
-                   ~ '(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\Z'
-                 )
-                 | list | length) == (gcm_dns_upstreams | length)) }}
+        {{ gcm_dns_upstreams
+           is pm_list_of('gcm_dns_upstream', allow_empty=false) }}
       fail_msg: >-
         Invalid gcm_dns_upstreams: must be a non-empty list of ip@port#sni
         strings (up to 256 characters, port 1..65535).
     - name: gcm_p2p_port
-      ok: >-
-        {{ gcm_p2p_port is not boolean
-           and ((gcm_p2p_port is integer)
-                or (gcm_p2p_port is string
-                    and (gcm_p2p_port is regex('\A[0-9]+\Z'))))
-           and (gcm_p2p_port | int >= 0)
-           and (gcm_p2p_port | int <= 65535) }}
+      ok: "{{ gcm_p2p_port is pm_port(min_port=0) }}"
       fail_msg: >-
         Invalid gcm_p2p_port: must be an integer or digit-only string between
         0 and 65535 (not a boolean).

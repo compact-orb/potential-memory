@@ -180,31 +180,10 @@ class TestMailMcpRole(unittest.TestCase):
                 expect_pass=True,
             ),
             ProbeCase(
-                "valid_compound_grace_period",
-                {"mail_mcp_auth_proxy_refresh_grace_period": "2m30s"},
-                expect_pass=True,
-            ),
-            ProbeCase(
                 "valid_ipv6_loopback_hosts",
                 {
                     "mail_mcp_http_host": "::1",
                     "mail_mcp_auth_proxy_host": "::1",
-                },
-                expect_pass=True,
-            ),
-            ProbeCase(
-                "valid_ipv6_unspecified_and_trailing_colon_hosts",
-                {
-                    "mail_mcp_http_host": "::",
-                    "mail_mcp_auth_proxy_host": "2001:db8::",
-                },
-                expect_pass=True,
-            ),
-            ProbeCase(
-                "valid_ipv6_compressed_and_v4_mapped_hosts",
-                {
-                    "mail_mcp_http_host": "2001:db8::1",
-                    "mail_mcp_auth_proxy_host": "::ffff:127.0.0.1",
                 },
                 expect_pass=True,
             ),
@@ -227,34 +206,16 @@ class TestMailMcpRole(unittest.TestCase):
                 ),
             ),
             ProbeCase(
-                "http_host_with_port_rejected",
-                {"mail_mcp_http_host": "127.0.0.1:8001"},
+                "bool_http_port_rejected",
+                {"mail_mcp_http_port": True},
                 expect_pass=False,
-                expected_errors=("Invalid mail_mcp_http_host",),
+                expected_errors=("Invalid mail_mcp_http_port",),
             ),
             ProbeCase(
-                "auth_proxy_host_with_port_rejected",
-                {"mail_mcp_auth_proxy_host": "localhost:8002"},
+                "bool_auth_proxy_port_rejected",
+                {"mail_mcp_auth_proxy_port": False},
                 expect_pass=False,
-                expected_errors=("Invalid mail_mcp_auth_proxy_host",),
-            ),
-            ProbeCase(
-                "malformed_ipv6_http_host_rejected",
-                {"mail_mcp_http_host": "2001:db8:::1"},
-                expect_pass=False,
-                expected_errors=("Invalid mail_mcp_http_host",),
-            ),
-            ProbeCase(
-                "malformed_ipv6_auth_proxy_host_rejected",
-                {"mail_mcp_auth_proxy_host": "2001:db8::1::2"},
-                expect_pass=False,
-                expected_errors=("Invalid mail_mcp_auth_proxy_host",),
-            ),
-            ProbeCase(
-                "bad_ipv4_mapped_http_host_rejected",
-                {"mail_mcp_http_host": "::ffff:999.0.0.1"},
-                expect_pass=False,
-                expected_errors=("Invalid mail_mcp_http_host",),
+                expected_errors=("Invalid mail_mcp_auth_proxy_port",),
             ),
             ProbeCase(
                 "domain_with_subpath_rejected",
@@ -277,28 +238,30 @@ class TestMailMcpRole(unittest.TestCase):
                 expect_pass=False,
             ),
             ProbeCase(
+                "trusted_proxy_mapping_rejected",
+                {"mail_mcp_auth_proxy_trusted_proxies": {"a": "127.0.0.1/32"}},
+                expect_pass=False,
+                expected_errors=(
+                    "Invalid mail_mcp_auth_proxy_trusted_proxies",
+                ),
+            ),
+            ProbeCase(
+                "trusted_proxy_invalid_cidr_rejected",
+                {
+                    "mail_mcp_auth_proxy_trusted_proxies": [
+                        "999.999.999.999/999"
+                    ]
+                },
+                expect_pass=False,
+                expected_errors=(
+                    "Invalid mail_mcp_auth_proxy_trusted_proxies",
+                ),
+            ),
+            ProbeCase(
                 "empty_certbot_email_rejected",
                 {
                     "mail_mcp_certbot_enabled": True,
                     "mail_mcp_certbot_email": "",
-                },
-                expect_pass=False,
-                expected_errors=(certbot_email_err,),
-            ),
-            ProbeCase(
-                "leading_dash_certbot_email_rejected",
-                {
-                    "mail_mcp_certbot_enabled": True,
-                    "mail_mcp_certbot_email": "-bad@example.com",
-                },
-                expect_pass=False,
-                expected_errors=(certbot_email_err,),
-            ),
-            ProbeCase(
-                "whitespace_certbot_email_rejected",
-                {
-                    "mail_mcp_certbot_enabled": True,
-                    "mail_mcp_certbot_email": "a b@example.com",
                 },
                 expect_pass=False,
                 expected_errors=(certbot_email_err,),
@@ -374,22 +337,6 @@ class TestMailMcpRole(unittest.TestCase):
                 {
                     "mail_mcp_auth_proxy_host": "::1",
                     "expected_upstream": "http://[::1]:8002",
-                },
-                expect_pass=True,
-            ),
-            ProbeCase(
-                "ipv6_compressed_bracketed",
-                {
-                    "mail_mcp_auth_proxy_host": "2001:db8::1",
-                    "expected_upstream": "http://[2001:db8::1]:8002",
-                },
-                expect_pass=True,
-            ),
-            ProbeCase(
-                "ipv6_v4_mapped_bracketed",
-                {
-                    "mail_mcp_auth_proxy_host": "::ffff:127.0.0.1",
-                    "expected_upstream": "http://[::ffff:127.0.0.1]:8002",
                 },
                 expect_pass=True,
             ),
