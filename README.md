@@ -246,7 +246,7 @@ sudo ansible-playbook local.yml --check --diff \
     `/etc/vaultwarden/vaultwarden.conf`, installs a `10-secrets.conf` drop-in
     reading optional `/etc/vaultwarden/secrets.env` (`root:root`, `0600`),
     delegates reverse-proxy and Certbot TLS setup to the shared `nginx` helper
-    role (`roles/nginx/{tasks/base.yml,tasks/vhost.yml}` with catch-all
+    role (`roles/nginx/{tasks/base.yml,tasks/service_vhost.yml}` with catch-all
     `default_server` rejection and per-service `/etc/nginx/conf.d/*.conf`
     vhosts shared with `gcm-control` and `mail-mcp`), and installs daily
     encrypted SQLite-to-S3 backups via `vaultwarden-backup.timer` (configured
@@ -276,14 +276,57 @@ Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
   `geo $realip_remote_addr $nginx_edge_allowed`), `reload-nginx.sh`,
   `nginx.service`, and optional Bunny CDN IP sync (`update-bunny-ips.timer`)
   and `nftables` port-443 firewall (`nginx-edge-firewall.service`).
-- `tasks_from: vhost.yml` validates inputs, creates `nginx_certbot_webroot`
-  and enables/starts `certbot.timer` when `nginx_certbot_enabled` is `true`,
+- `tasks_from: service_vhost.yml` is the entrypoint used by opt-in service
+  roles (`vaultwarden`, `gcm_control`, and `mail_mcp`). It accepts a required
+  `nginx_service_vhost` mapping (`prefix`, `vhost_name`, `upstream`, plus
+  optional per-service defaults for any per-vhost option key derived from
+  `roles/nginx/defaults/main.yml` via `pm_nginx_vhost_option_keys`) and
+  optional invocation-scoped control flags: `nginx_service_validate_only`
+  (default `false`; dispatches to `validate_vhost.yml` instead of `vhost.yml`
+  for fail-fast preflight checks), `nginx_service_restart_needed` (when
+  defined, sets `restart_needed` directly to request a full NGINX restart
+  during ACME bootstrap without looking up `<prefix>_restart_needed`), and
+  `nginx_skip_validation` (default `false`; passed through to `vhost.yml` to
+  skip repeating preflight validation after a `nginx_service_validate_only`
+  pass). It reads `<prefix>_domain` and `<prefix>_origin_domain` to build
+  `nginx_cert_domain` and `nginx_server_names`, resolves `restart_needed` as
+  `nginx_service_restart_needed` -> `nginx_service_vhost.restart_needed` ->
+  `nginx_restart_needed`, and resolves the other 14 per-vhost option keys
+  (`certbot_enabled`, `certbot_email`, `certbot_webroot`,
+  `client_max_body_size`, `trusted_proxies`, `real_ip_header`,
+  `proxy_buffering`, `proxy_request_buffering`, `proxy_read_timeout`,
+  `upstream_keepalive`, `subpath`, `location_path`, `allow_edge_only`,
+  `extra_location_config`) as `<prefix>_<opt>` -> `nginx_service_vhost.<opt>`
+  -> `nginx_<opt>`. It then passes the resolved config through
+  `pm_build_nginx_vhost_vars` into a stateless, task-scoped `nginx_vhost` dict
+  (avoiding host-scoped fact leakage across services) and forwards
+  `nginx_var_prefix` (`nginx_service_vhost.prefix`) so `validate_vhost.yml`
+  reports caller-prefixed variable names (such as `<prefix>_origin_domain` and
+  `<prefix>_certbot_email`) on validation failure.
+- `tasks_from: validate_vhost.yml` runs 16 standalone preflight assertions
+  covering vhost naming, hostnames, paths, body size, proxy/keepalive options,
+  `subpath`/`location_path` mutual exclusivity, and Certbot email requirements.
+  It reads from `nginx_vhost` when set (falling back to flat `nginx_*`
+  variables for direct callers) and formats failure messages with
+  `nginx_var_prefix` (default `nginx`).
+- `tasks_from: vhost.yml` runs `validate_vhost.yml` (unless
+  `nginx_skip_validation: true`), creates `nginx_certbot_webroot` and
+  enables/starts `certbot.timer` when `nginx_certbot_enabled` is `true`,
   bootstraps an HTTP-only ACME webroot vhost to issue a Certbot cert when
   `fullchain.pem`/`privkey.pem` are missing, and renders
-  `/etc/nginx/conf.d/<nginx_vhost_name>.conf`.
-- Required variables for `vhost.yml`: `nginx_vhost_name`, `nginx_cert_domain`,
-  `nginx_server_names`, `nginx_upstream`, and `nginx_certbot_email` (when
-  `nginx_certbot_enabled: true`).
+  `/etc/nginx/conf.d/<nginx_vhost_name>.conf`. It accepts either the
+  task-scoped `nginx_vhost` dict from `service_vhost.yml` or flat `nginx_*`
+  variables directly.
+- Host-wide shared defaults: `vaultwarden`, `gcm_control`, and `mail_mcp` omit
+  the six shared NGINX/Certbot defaults (`nginx_certbot_email`,
+  `nginx_certbot_enabled`, `nginx_certbot_webroot`, `nginx_allow_edge_only`,
+  `nginx_trusted_proxies`, and `nginx_real_ip_header`) from their role
+  defaults. Operators can set these once in `/etc/ansible/local-vars.yml` and
+  override them per service via `<prefix>_<opt>` (for example,
+  `vaultwarden_certbot_email` or `gcm_control_allow_edge_only`).
+- Required variables for direct `vhost.yml` calls: `nginx_vhost_name`,
+  `nginx_cert_domain`, `nginx_server_names`, `nginx_upstream`, and
+  `nginx_certbot_email` (when `nginx_certbot_enabled: true`).
 - Key optional variables (defaults in `roles/nginx/defaults/main.yml`):
   `nginx_proxy_buffering` (default `true`; set `false` for SSE services like
   `mail-mcp`, which also sets `gzip off;` and raises
