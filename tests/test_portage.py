@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 
 import jinja2
-import yaml
+
+from tests.ansible_test_helpers import load_yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PORTAGE_ROLE = REPO_ROOT / "roles" / "portage"
@@ -21,11 +22,6 @@ SCRIPT_PATH = PORTAGE_ROLE / "files" / "trust-binpkg-key.sh"
 BINPKG_KEY_PATH = PORTAGE_ROLE / "files" / "binpkg.asc"
 DEFAULTS_PATH = PORTAGE_ROLE / "defaults" / "main.yml"
 TASKS_PATH = PORTAGE_ROLE / "tasks" / "main.yml"
-
-
-def _load_yaml(path: Path) -> object:
-    with path.open(encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
 
 
 def _find_copy_task_content(tasks: list[dict[str, object]], dest: str) -> str:
@@ -397,7 +393,7 @@ class TestPortageOverlays(unittest.TestCase):
     """Tests for Portage overlay defaults and mask/unmask derivation."""
 
     def test_tasks_have_no_inline_shell_or_hardcoded_overlays(self) -> None:
-        tasks = _load_yaml(TASKS_PATH)
+        tasks = load_yaml(TASKS_PATH)
         assert isinstance(tasks, list)
 
         for task in tasks:
@@ -425,8 +421,8 @@ class TestPortageOverlays(unittest.TestCase):
     def test_rendered_overlays_preserve_existing_masks_and_allowlist(
         self,
     ) -> None:
-        defaults = _load_yaml(DEFAULTS_PATH)
-        tasks = _load_yaml(TASKS_PATH)
+        defaults = load_yaml(DEFAULTS_PATH)
+        tasks = load_yaml(TASKS_PATH)
         assert isinstance(defaults, dict)
         assert isinstance(tasks, list)
 
@@ -478,8 +474,8 @@ class TestPortageOverlays(unittest.TestCase):
     def test_adding_community_overlay_in_defaults_masks_automatically(
         self,
     ) -> None:
-        defaults = _load_yaml(DEFAULTS_PATH)
-        tasks = _load_yaml(TASKS_PATH)
+        defaults = load_yaml(DEFAULTS_PATH)
+        tasks = load_yaml(TASKS_PATH)
         assert isinstance(defaults, dict)
         assert isinstance(tasks, list)
 

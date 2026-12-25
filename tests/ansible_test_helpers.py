@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Shared offline test helpers and batched Ansible probe runners."""
+
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import jinja2
+import yaml
+
+
+@dataclass(frozen=True)
+class ProbeCase:
+    """Single variable-override case for a batched Ansible assertion probe."""
+
+    name: str
+    overrides: Mapping[str, object]
+    expect_pass: bool = True
+    expected_errors: tuple[str, ...] = ()
+    forbidden_errors: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ProbeCaseResult:
+    """Structured outcome recorded for one batched probe case."""
+
+    name: str
+    passed: bool
+    error_text: str
+    messages: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ProbeBatchResult:
+    """Combined outcome of a multi-play batched Ansible probe invocation."""
+
+    cases: dict[str, ProbeCaseResult]
+    stdout: str
+    stderr: str
+    returncode: int
+
+    @property
+    def combined_output(self) -> str:
+        """Return concatenated stdout and stderr from ansible-playbook."""
+        return self.stdout + self.stderr
+
+
+def load_yaml(path: Path) -> object:
+    """Load and return parsed YAML content from *path*."""
+    with path.open(encoding="utf-8") as handle:
+        return yaml.safe_load(handle)
+
+
+def make_jinja_env(templates_dir: Path) -> jinja2.Environment:
+    """Build a strict Jinja2 environment with common Ansible filters."""
+    env = jinja2.Environment(
+        loader=jinja2.FileSystemLoader(str(templates_dir)),
+        undefined=jinja2.StrictUndefined,
+        keep_trailing_newline=True,
+    )
+    env.filters["bool"] = lambda val: bool(val)
+    env.filters["dictsort"] = lambda val: sorted(val.items())
+    env.filters["unique"] = lambda seq: list(dict.fromkeys(seq))
+    return env
+
+
+def parse_unit_sections(path: Path) -> dict[str, list[tuple[str, str]]]:
+    """Parse an INI-style systemd unit file into ordered section entries."""
+    sections: dict[str, list[tuple[str, str]]] = {}
+    current: str | None = None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line[0] in ("#", ";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            sections.setdefault(current, [])
+        elif "=" in line and current is not None:
+            key, val = line.split("=", 1)
+            sections[current].append((key.strip(), val.strip()))
+    return sections
+
+
+def assert_disabled_role_skips(
+    test_case: unittest.TestCase,
+    role_dir: Path,
+    *,
+    play_name: str | None = None,
+    timeout: int = 30,
+) -> None:
+    """Verify an opt-in role skips configure tasks when disabled by default."""
+    test_case.assertIsNotNone(shutil.which("ansible-playbook"))
+    effective_name = play_name or f"Probe disabled {role_dir.name} role"
+    with tempfile.TemporaryDirectory() as tmp_str:
+        pb = Path(tmp_str) / "probe.yml"
+        pb.write_text(
+            yaml.safe_dump(
+                [
+                    {
+                        "name": effective_name,
+                        "hosts": "localhost",
+                        "connection": "local",
+                        "gather_facts": False,
+                        "vars": {"systemd_is_booted": False},
+                        "roles": [str(role_dir)],
+                    }
+                ],
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            ["ansible-playbook", "--inventory=localhost,", str(pb)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    test_case.assertEqual(
+        res.returncode,
+        0,
+        msg=f"stdout={res.stdout}\nstderr={res.stderr}",
+    )
+    test_case.assertIn("skipping", res.stdout)
+    test_case.assertIn("failed=0", res.stdout)
+
+
+def _collector_expr(host_entries: list[tuple[str, str]]) -> str:
+    """Build a Jinja2 expression serializing per-host probe outcomes."""
+    parts: list[str] = []
+    for host, case_name in host_entries:
+        key_lit = json.dumps(case_name)
+        host_lit = json.dumps(host)
+        entry = (
+            f"{key_lit}: {{"
+            f"'failed': (hostvars[{host_lit}]._probe_failed"
+            f" | default(false) | bool), "
+            f"'msg': (hostvars[{host_lit}]._probe_error.msg | default('')"
+            f" if (hostvars[{host_lit}]._probe_failed"
+            f" | default(false) | bool) else ''), "
+            f"'item_msgs': ("
+            f"hostvars[{host_lit}]._probe_error.results | default([])"
+            f" | selectattr('failed', 'defined')"
+            f" | selectattr('failed')"
+            f" | selectattr('msg', 'defined')"
+            f" | map(attribute='msg') | list"
+            f" if (hostvars[{host_lit}]._probe_failed"
+            f" | default(false) | bool) else []"
+            f")"
+            f"}}"
+        )
+        parts.append(entry)
+    return "{{ {" + ", ".join(parts) + "} | to_json }}"
+
+
+def run_assertion_probe_batch(
+    test_case: unittest.TestCase,
+    *,
+    tasks: Sequence[object],
+    base_vars: Mapping[str, object],
+    cases: Sequence[ProbeCase],
+    timeout: int = 60,
+) -> ProbeBatchResult:
+    """Run assertion probe cases in one isolated multi-play playbook."""
+    if not cases:
+        raise ValueError("cases must not be empty")
+    seen_names: set[str] = set()
+    for case in cases:
+        if case.name in seen_names:
+            raise ValueError(f"Duplicate probe case name: {case.name!r}")
+        seen_names.add(case.name)
+
+    test_case.assertIsNotNone(shutil.which("ansible-playbook"))
+
+    with tempfile.TemporaryDirectory() as tmp_str:
+        tmp = Path(tmp_str)
+        inventory_path = tmp / "inventory.ini"
+        playbook_path = tmp / "probe.yml"
+        results_path = tmp / "results.json"
+
+        inv_lines = ["localhost ansible_connection=local"]
+        plays: list[dict[str, object]] = []
+        host_entries: list[tuple[str, str]] = []
+
+        for idx, case in enumerate(cases):
+            host = f"probe_case_{idx}"
+            inv_lines.append(f"{host} ansible_connection=local")
+            host_entries.append((host, case.name))
+
+            vars_map: dict[str, object] = copy.deepcopy(dict(base_vars))
+            vars_map.update(copy.deepcopy(dict(case.overrides)))
+
+            plays.append(
+                {
+                    "name": f"Probe case {case.name}",
+                    "hosts": host,
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": vars_map,
+                    "tasks": [
+                        {
+                            "name": f"Execute assertions for {case.name}",
+                            "block": copy.deepcopy(list(tasks)),
+                            "rescue": [
+                                {
+                                    "name": f"Record failure for {case.name}",
+                                    "ansible.builtin.set_fact": {
+                                        "_probe_failed": True,
+                                        "_probe_error": (
+                                            "{{ ansible_failed_result"
+                                            " | default({}) }}"
+                                        ),
+                                    },
+                                    "no_log": True,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+
+        plays.append(
+            {
+                "name": "Collect batched probe results",
+                "hosts": "localhost",
+                "connection": "local",
+                "gather_facts": False,
+                "tasks": [
+                    {
+                        "name": "Write structured probe results",
+                        "ansible.builtin.copy": {
+                            "dest": str(results_path),
+                            "content": _collector_expr(host_entries),
+                        },
+                        "no_log": True,
+                    }
+                ],
+            }
+        )
+
+        inventory_path.write_text(
+            "\n".join(inv_lines) + "\n", encoding="utf-8"
+        )
+        playbook_path.write_text(
+            yaml.safe_dump(plays, sort_keys=False), encoding="utf-8"
+        )
+
+        res = subprocess.run(
+            [
+                "ansible-playbook",
+                f"--inventory={inventory_path}",
+                str(playbook_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+
+        test_case.assertEqual(
+            res.returncode,
+            0,
+            msg=(
+                "Batched ansible-playbook runner failed unexpectedly:\n"
+                f"stdout={res.stdout}\nstderr={res.stderr}"
+            ),
+        )
+        test_case.assertTrue(
+            results_path.exists(),
+            msg=(
+                "Batched probe did not write results.json:\n"
+                f"stdout={res.stdout}\nstderr={res.stderr}"
+            ),
+        )
+        raw_results = json.loads(results_path.read_text(encoding="utf-8"))
+
+    case_results: dict[str, ProbeCaseResult] = {}
+    for case in cases:
+        entry = raw_results[case.name]
+        failed = bool(entry["failed"])
+        msgs: list[str] = []
+        top_msg = str(entry.get("msg", "") or "")
+        if top_msg:
+            msgs.append(top_msg)
+        for item_msg in entry.get("item_msgs", []):
+            item_str = str(item_msg)
+            if item_str and item_str not in msgs:
+                msgs.append(item_str)
+        error_text = "\n".join(msgs)
+        case_res = ProbeCaseResult(
+            name=case.name,
+            passed=not failed,
+            error_text=error_text,
+            messages=tuple(msgs),
+        )
+        case_results[case.name] = case_res
+
+        if case.expect_pass:
+            test_case.assertTrue(
+                case_res.passed,
+                msg=(
+                    f"Probe case {case.name!r} failed unexpectedly:\n"
+                    f"error={case_res.error_text}"
+                ),
+            )
+        else:
+            test_case.assertFalse(
+                case_res.passed,
+                msg=f"Probe case {case.name!r} passed unexpectedly",
+            )
+        for expected in case.expected_errors:
+            test_case.assertIn(
+                expected,
+                case_res.error_text,
+                msg=(
+                    f"Probe case {case.name!r} missing expected error "
+                    f"{expected!r}; got:\n{case_res.error_text}"
+                ),
+            )
+        for forbidden in case.forbidden_errors:
+            test_case.assertNotIn(
+                forbidden,
+                case_res.error_text,
+                msg=(
+                    f"Probe case {case.name!r} unexpectedly contained "
+                    f"{forbidden!r}; got:\n{case_res.error_text}"
+                ),
+            )
+
+    return ProbeBatchResult(
+        cases=case_results,
+        stdout=res.stdout,
+        stderr=res.stderr,
+        returncode=res.returncode,
+    )
