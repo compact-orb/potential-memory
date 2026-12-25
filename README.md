@@ -174,6 +174,12 @@ sudo ansible-playbook local.yml --check --diff \
   - `sudo_ssh_authorized_keys`: List of SSH public keys written to
     `/etc/security/authorized_keys` for `pam_ssh_agent_auth`. **Contains a
     hardcoded personal key by default; always override it.**
+- **`roles/gcm_control/defaults/main.yml`**:
+  - `gcm_dns_upstreams`: Non-empty list of single-line DNS upstream strings
+    (without commas) rendered into `/etc/gcm-control/config.env`. **Defaults
+    to four DoT endpoints on a personal Cloudflare Gateway hostname;
+    override it in `/etc/ansible/local-vars.yml` when enabling
+    `gcm_control`.**
 
 ## Roles
 
@@ -239,10 +245,9 @@ sudo ansible-playbook local.yml --check --diff \
     delegates reverse-proxy and Certbot TLS setup to the shared `nginx` helper
     role (`roles/nginx/{tasks/base.yml,tasks/vhost.yml}` with catch-all
     `default_server` rejection and per-service `/etc/nginx/conf.d/*.conf`
-    vhosts so future services like `mail-mcp` share NGINX cleanly), and
-    installs daily encrypted SQLite-to-S3 backups via
-    `vaultwarden-backup.timer` (configured via `/etc/vaultwarden/backup.env`,
-    `root:root`, `0600`).
+    vhosts shared with `gcm-control` and `mail-mcp`), and installs daily
+    encrypted SQLite-to-S3 backups via `vaultwarden-backup.timer` (configured
+    via `/etc/vaultwarden/backup.env`, `root:root`, `0600`).
 12. **`gcm_control`**: Opt-in (`gcm_control_enabled: false` by default).
     Renders non-secret `/etc/gcm-control/config.env` (`root:root`, `0600`),
     adds `nginx` to the `gcm-control` group (`Restart nginx`), proxies `/v1/`
@@ -401,15 +406,23 @@ gcm_control_enabled: true
 gcm_control_domain: "https://gcm.example.com"
 gcm_control_origin_domain: "gcm-origin.example.com"
 gcm_control_certbot_email: "admin@example.com"
+# Override the default personal Cloudflare Gateway DoT upstreams
+# (non-empty YAML list of single-line strings without commas):
+# gcm_dns_upstreams:
+#   - "1.1.1.1@853#cloudflare-dns.com"
+#   - "1.0.0.1@853#cloudflare-dns.com"
 # Optional: restrict HTTPS to Bunny CDN + nginx_firewall_extra_cidrs
 gcm_control_allow_edge_only: false
 ```
 
-`gcm_dns_domain` defaults to `gcm.internal`, `gcm_p2p_port` to `0`, and
-`gcm_dns_upstreams` to the four Cloudflare Gateway DoT endpoints. Place
-host-managed `/etc/gcm-control/bootstrap.secret` and
-`/etc/gcm-control/control.secret` (`root:root`, `0600`) on the host; Ansible
-never writes them and only starts `gcm-control.service` once both exist.
+`gcm_dns_domain` defaults to `gcm.internal` and `gcm_p2p_port` to `0`.
+`gcm_dns_upstreams` defaults to four DoT endpoints on a personal Cloudflare
+Gateway hostname (`uzy7bzhftf.cloudflare-gateway.com`); override it in
+`/etc/ansible/local-vars.yml` with a non-empty YAML list of single-line
+upstream strings without commas. Place host-managed
+`/etc/gcm-control/bootstrap.secret` and `/etc/gcm-control/control.secret`
+(`root:root`, `0600`) on the host; Ansible never writes them and only starts
+`gcm-control.service` once both exist.
 
 ### Opt-in `mail-mcp` + `mcp-auth-proxy` Configuration (No Secrets in Git)
 
