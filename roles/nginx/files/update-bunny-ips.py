@@ -539,23 +539,25 @@ def main(argv: list[str] | None = None) -> int:
     ]
     extra_v4, extra_v6 = parse_networks(extra_raw)
 
+    bunny_v4: list[ipaddress.IPv4Network] = []
+    bunny_v6: list[ipaddress.IPv6Network] = []
+    if bunny_enabled and not args.skip_fetch:
+        raw_v4 = fetch_json_list(v4_url)
+        raw_v6 = fetch_json_list(v6_url)
+        bunny_v4, _ = parse_bunny_networks(raw_v4, family=4)
+        _, bunny_v6 = parse_bunny_networks(raw_v6, family=6)
+        if len(bunny_v4) < min_v4 or len(bunny_v6) < min_v6:
+            raise RuntimeError(
+                f"Bunny IP sanity floor failed: "
+                f"v4={len(bunny_v4)} (min {min_v4}), "
+                f"v6={len(bunny_v6)} (min {min_v6})"
+            )
+
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as lock_handle:
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
         try:
-            bunny_v4: list[ipaddress.IPv4Network] = []
-            bunny_v6: list[ipaddress.IPv6Network] = []
             if bunny_enabled and not args.skip_fetch:
-                raw_v4 = fetch_json_list(v4_url)
-                raw_v6 = fetch_json_list(v6_url)
-                bunny_v4, _ = parse_bunny_networks(raw_v4, family=4)
-                _, bunny_v6 = parse_bunny_networks(raw_v6, family=6)
-                if len(bunny_v4) < min_v4 or len(bunny_v6) < min_v6:
-                    raise RuntimeError(
-                        f"Bunny IP sanity floor failed: "
-                        f"v4={len(bunny_v4)} (min {min_v4}), "
-                        f"v6={len(bunny_v6)} (min {min_v6})"
-                    )
                 update_nginx_files(
                     geo_path,
                     realip_path,
