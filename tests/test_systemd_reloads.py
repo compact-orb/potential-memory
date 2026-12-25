@@ -13,6 +13,7 @@ from tests.ansible_test_helpers import load_yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROLES_DIR = REPO_ROOT / "roles"
+LOCAL_PLAYBOOK_PATH = REPO_ROOT / "local.yml"
 
 SYSTEMD_MODULES = frozenset(
     {
@@ -23,11 +24,6 @@ SYSTEMD_MODULES = frozenset(
     }
 )
 RELOAD_HANDLER_NAME = "Reload systemd manager"
-
-# Legacy roles that still notify Reload systemd manager for one task (flushed
-# via meta: flush_handlers) while using change-gated inline daemon_reload for
-# separate units. No other role may mix the two patterns.
-MIXED_RELOAD_ALLOWLIST = frozenset({"vaultwarden"})
 
 _BOOTED_RE = re.compile(r"\bsystemd_is_booted\b")
 _CHANGED_VAR_RE = re.compile(
@@ -77,11 +73,7 @@ def _systemd_cfg(task: dict[str, object]) -> dict[str, object] | None:
     return None
 
 
-def validate_roles_systemd_reloads(
-    roles_dir: Path,
-    *,
-    mixed_reload_allowlist: frozenset[str] = MIXED_RELOAD_ALLOWLIST,
-) -> list[str]:
+def validate_roles_systemd_reloads(roles_dir: Path) -> list[str]:
     """Validate daemon_reload and handler invariants for all roles."""
     violations: list[str] = []
     role_dirs = sorted(
@@ -167,11 +159,7 @@ def validate_roles_systemd_reloads(
                     f"notify: {RELOAD_HANDLER_NAME!r} on {overlap}"
                 )
 
-        if (
-            inline_reloads
-            and RELOAD_HANDLER_NAME in notified
-            and role_name not in mixed_reload_allowlist
-        ):
+        if inline_reloads and RELOAD_HANDLER_NAME in notified:
             violations.append(
                 f"{role_name}: mixes inline daemon_reload with "
                 f"notify: {RELOAD_HANDLER_NAME!r}"
@@ -190,11 +178,67 @@ def validate_roles_systemd_reloads(
                 if isinstance(name, str) and name:
                     triggers.add(name)
                 triggers.update(_extract_strings(handler.get("listen")))
+                if RELOAD_HANDLER_NAME in triggers:
+                    violations.append(
+                        f"{role_name}/handlers/{handler_file.name}: "
+                        f"role-level {RELOAD_HANDLER_NAME!r} handler is "
+                        "forbidden; use the play-level handler in local.yml"
+                    )
                 if triggers and not (triggers & all_notifies):
                     violations.append(
                         f"{role_name}/handlers/{handler_file.name}: "
                         f"unnotified handler {name!r}"
                     )
+
+    return violations
+
+
+def validate_playbook_systemd_reload(playbook_path: Path) -> list[str]:
+    """Validate centralized Reload systemd manager handler in a playbook."""
+    violations: list[str] = []
+    plays = load_yaml(playbook_path)
+    if not isinstance(plays, list):
+        return [f"{playbook_path.name}: expected a list of plays"]
+
+    matches: list[tuple[dict[str, object], tuple[str, ...]]] = []
+    for play in plays:
+        if not isinstance(play, dict):
+            continue
+        for handler, when_clauses in _walk_tasks(play.get("handlers")):
+            triggers: set[str] = set()
+            name = handler.get("name")
+            if isinstance(name, str) and name:
+                triggers.add(name)
+            triggers.update(_extract_strings(handler.get("listen")))
+            if RELOAD_HANDLER_NAME in triggers:
+                matches.append((handler, when_clauses))
+
+    if len(matches) != 1:
+        violations.append(
+            f"{playbook_path.name}: expected exactly 1 play-level "
+            f"{RELOAD_HANDLER_NAME!r} handler, found {len(matches)}"
+        )
+        return violations
+
+    handler, when_clauses = matches[0]
+    cfg = _systemd_cfg(handler)
+    if cfg is None or cfg.get("daemon_reload") is not True:
+        violations.append(
+            f"{playbook_path.name}: {RELOAD_HANDLER_NAME!r} handler must "
+            "use a systemd module with daemon_reload: true"
+        )
+    elif "name" in cfg:
+        violations.append(
+            f"{playbook_path.name}: {RELOAD_HANDLER_NAME!r} handler must "
+            f"not target a specific unit (name={cfg['name']!r})"
+        )
+
+    when_text = " ".join(when_clauses)
+    if not _BOOTED_RE.search(when_text):
+        violations.append(
+            f"{playbook_path.name}: {RELOAD_HANDLER_NAME!r} handler must "
+            "be gated on systemd_is_booted"
+        )
 
     return violations
 
@@ -210,6 +254,78 @@ class TestSystemdReloads(unittest.TestCase):
             msg="Systemd reload / handler violations:\n"
             + "\n".join(violations),
         )
+
+    def test_local_playbook_defines_centralized_reload_handler(self) -> None:
+        violations = validate_playbook_systemd_reload(LOCAL_PLAYBOOK_PATH)
+        self.assertEqual(
+            violations,
+            [],
+            msg="Playbook systemd reload handler violations:\n"
+            + "\n".join(violations),
+        )
+
+    def test_vaultwarden_unifies_reloads_and_zram_has_no_handlers(
+        self,
+    ) -> None:
+        self.assertFalse(
+            (ROLES_DIR / "zram" / "handlers" / "main.yml").exists(),
+            msg="roles/zram/handlers/main.yml must be removed",
+        )
+        tasks = load_yaml(ROLES_DIR / "vaultwarden" / "tasks" / "configure.yml")
+        self.assertIsInstance(tasks, list)
+        assert isinstance(tasks, list)
+
+        dropin_idx: int | None = None
+        dropin_reload_idx: int | None = None
+        start_idx: int | None = None
+        dropin_reg: str | None = None
+
+        for idx, task in enumerate(tasks):
+            if not isinstance(task, dict):
+                continue
+            self.assertNotEqual(
+                task.get("ansible.builtin.meta"),
+                "flush_handlers",
+                msg="vaultwarden must not use meta: flush_handlers",
+            )
+            notifies = _extract_strings(task.get("notify"))
+            self.assertNotIn(RELOAD_HANDLER_NAME, notifies)
+
+            copy_cfg = task.get("ansible.builtin.copy")
+            if (
+                isinstance(copy_cfg, dict)
+                and copy_cfg.get("src") == "10-secrets.conf"
+            ):
+                dropin_idx = idx
+                reg = task.get("register")
+                self.assertIsInstance(reg, str)
+                assert isinstance(reg, str)
+                dropin_reg = reg
+                self.assertEqual(notifies, ["Restart vaultwarden"])
+
+            cfg = _systemd_cfg(task)
+            if cfg is None:
+                continue
+            if (
+                cfg.get("daemon_reload") is True
+                and dropin_reg is not None
+                and dropin_reload_idx is None
+            ):
+                when_text = " ".join(_normalize_when(task.get("when")))
+                if f"{dropin_reg}.changed" in when_text:
+                    dropin_reload_idx = idx
+                    self.assertIn("systemd_is_booted", when_text)
+            if cfg.get("name") == "vaultwarden.service":
+                start_idx = idx
+
+        self.assertIsNotNone(dropin_idx)
+        self.assertIsNotNone(dropin_reload_idx)
+        self.assertIsNotNone(start_idx)
+        assert dropin_idx is not None
+        assert dropin_reload_idx is not None
+        assert start_idx is not None
+        self.assertLess(dropin_idx, dropin_reload_idx)
+        self.assertLess(dropin_reload_idx, start_idx)
 
     def test_ansible_pull_and_bootloader_use_change_gated_reloads(
         self,
@@ -435,6 +551,88 @@ class TestSystemdReloads(unittest.TestCase):
             ),
         )
         self.assertEqual(violations, [])
+
+    def test_synthetic_rejects_role_level_reload_handler(self) -> None:
+        violations = self._validate_synthetic_role(
+            "---\n"
+            "- name: Install config\n"
+            "  ansible.builtin.copy:\n"
+            "    src: foo.conf\n"
+            "    dest: /etc/systemd/system.conf.d/foo.conf\n"
+            "  notify: Reload systemd manager\n",
+            handlers_yaml=(
+                "---\n"
+                "- name: Reload systemd manager\n"
+                "  ansible.builtin.systemd_service:\n"
+                "    daemon_reload: true\n"
+                "  when: systemd_is_booted\n"
+            ),
+        )
+        self.assertTrue(
+            any("forbidden" in v for v in violations),
+            msg=violations,
+        )
+
+    def _validate_synthetic_playbook(self, playbook_yaml: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            playbook_path = Path(tmp_str) / "local.yml"
+            playbook_path.write_text(playbook_yaml, encoding="utf-8")
+            return validate_playbook_systemd_reload(playbook_path)
+
+    def test_synthetic_playbook_reload_handler_validation(self) -> None:
+        valid = (
+            "---\n"
+            "- name: Test play\n"
+            "  hosts: localhost\n"
+            "  handlers:\n"
+            "    - name: Reload systemd manager\n"
+            "      ansible.builtin.systemd_service:\n"
+            "        daemon_reload: true\n"
+            "      when: systemd_is_booted\n"
+        )
+        self.assertEqual(self._validate_synthetic_playbook(valid), [])
+
+        missing = "---\n- name: Test play\n  hosts: localhost\n"
+        missing_v = self._validate_synthetic_playbook(missing)
+        self.assertTrue(
+            any("expected exactly 1" in v for v in missing_v),
+            msg=missing_v,
+        )
+
+        duplicate = (
+            "---\n"
+            "- name: Test play\n"
+            "  hosts: localhost\n"
+            "  handlers:\n"
+            "    - name: Reload systemd manager\n"
+            "      ansible.builtin.systemd_service:\n"
+            "        daemon_reload: true\n"
+            "      when: systemd_is_booted\n"
+            "    - name: Reload systemd manager\n"
+            "      ansible.builtin.systemd_service:\n"
+            "        daemon_reload: true\n"
+            "      when: systemd_is_booted\n"
+        )
+        dup_v = self._validate_synthetic_playbook(duplicate)
+        self.assertTrue(
+            any("found 2" in v for v in dup_v),
+            msg=dup_v,
+        )
+
+        unguarded = (
+            "---\n"
+            "- name: Test play\n"
+            "  hosts: localhost\n"
+            "  handlers:\n"
+            "    - name: Reload systemd manager\n"
+            "      ansible.builtin.systemd_service:\n"
+            "        daemon_reload: true\n"
+        )
+        unguarded_v = self._validate_synthetic_playbook(unguarded)
+        self.assertTrue(
+            any("systemd_is_booted" in v for v in unguarded_v),
+            msg=unguarded_v,
+        )
 
 
 if __name__ == "__main__":

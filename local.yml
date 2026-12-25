@@ -47,3 +47,9 @@
     - vaultwarden
     - gcm_control
     - mail_mcp
+
+  handlers:
+    - name: Reload systemd manager
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: systemd_is_booted
