@@ -224,6 +224,10 @@ def read_cached_geo(
             continue
         token = line.split()[0]
         entries.append(token)
+    # Cached entries are written after ipaddress.collapse_addresses merges
+    # adjacent ranges, so they can be broader than MIN_BUNNY_IPV4_PREFIX or
+    # MIN_BUNNY_IPV6_PREFIX. Strict CIDR syntax and _validate_bunny_network
+    # (/0 rejection and public global network checks) still apply.
     return parse_bunny_networks(entries, enforce_min_prefix=False)
 
 
