@@ -9,6 +9,7 @@ from pathlib import Path
 from tests.ansible_test_helpers import (
     ProbeCase,
     assert_disabled_role_skips,
+    load_nginx_vhost_base_vars,
     load_yaml,
     make_jinja_env,
     run_assertion_probe_batch,
@@ -293,22 +294,15 @@ class TestMailMcpRole(unittest.TestCase):
         )
         upstream_expr = vhost_include["vars"]["nginx_upstream"]
         vhost_assert_task = vhost_tasks[0]
-        base_vars = {
-            "mail_mcp_auth_proxy_port": 8002,
-            "nginx_vhost_name": "mail-mcp",
-            "nginx_cert_domain": "origin.example.com",
-            "nginx_server_names": ["origin.example.com"],
-            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
-            "nginx_client_max_body_size": "25M",
-            "nginx_trusted_proxies": [],
-            "nginx_real_ip_header": "X-Forwarded-For",
-            "nginx_proxy_read_timeout": "",
-            "nginx_extra_location_config": [],
-            "nginx_upstream_keepalive": 16,
-            "nginx_subpath": "",
-            "nginx_certbot_enabled": False,
-            "nginx_certbot_email": "",
-        }
+        base_vars = load_nginx_vhost_base_vars(
+            {
+                "mail_mcp_auth_proxy_port": 8002,
+                "nginx_vhost_name": "mail-mcp",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": ["origin.example.com"],
+                "nginx_client_max_body_size": "25M",
+            }
+        )
         tasks = [
             {
                 "name": "Compute mail-mcp nginx_upstream",

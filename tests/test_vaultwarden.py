@@ -15,6 +15,7 @@ from pathlib import Path
 from tests.ansible_test_helpers import (
     ProbeCase,
     assert_disabled_role_skips,
+    load_nginx_vhost_base_vars,
     load_yaml,
     make_jinja_env,
     parse_unit_sections,
@@ -748,25 +749,19 @@ class TestVaultwardenRole(unittest.TestCase):
             == "Derive public hostname from vaultwarden_domain"
         )
         vhost_assert_task = vhost_tasks[0]
-        base_vars = {
-            "vaultwarden_origin_domain": "origin.example.com",
-            "nginx_vhost_name": "vaultwarden",
-            "nginx_cert_domain": "origin.example.com",
-            "nginx_server_names": (
-                "{{ [vaultwarden_origin_domain, "
-                "_vaultwarden_public_host] | unique }}"
-            ),
-            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
-            "nginx_client_max_body_size": "525M",
-            "nginx_trusted_proxies": [],
-            "nginx_real_ip_header": "X-Forwarded-For",
-            "nginx_proxy_read_timeout": "",
-            "nginx_extra_location_config": [],
-            "nginx_upstream": "http://127.0.0.1:8000",
-            "nginx_upstream_keepalive": 16,
-            "nginx_certbot_enabled": False,
-            "nginx_certbot_email": "",
-        }
+        base_vars = load_nginx_vhost_base_vars(
+            {
+                "vaultwarden_origin_domain": "origin.example.com",
+                "nginx_vhost_name": "vaultwarden",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": (
+                    "{{ [vaultwarden_origin_domain, "
+                    "_vaultwarden_public_host] | unique }}"
+                ),
+                "nginx_client_max_body_size": "525M",
+                "nginx_upstream": "http://127.0.0.1:8000",
+            }
+        )
         tasks = [
             derive_task,
             {
@@ -822,22 +817,15 @@ class TestVaultwardenRole(unittest.TestCase):
         )
         upstream_expr = vhost_include["vars"]["nginx_upstream"]
         vhost_assert_task = vhost_tasks[0]
-        base_vars = {
-            "vaultwarden_rocket_port": 8000,
-            "nginx_vhost_name": "vaultwarden",
-            "nginx_cert_domain": "origin.example.com",
-            "nginx_server_names": ["origin.example.com"],
-            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
-            "nginx_client_max_body_size": "525M",
-            "nginx_trusted_proxies": [],
-            "nginx_real_ip_header": "X-Forwarded-For",
-            "nginx_proxy_read_timeout": "",
-            "nginx_extra_location_config": [],
-            "nginx_upstream_keepalive": 16,
-            "nginx_subpath": "",
-            "nginx_certbot_enabled": False,
-            "nginx_certbot_email": "",
-        }
+        base_vars = load_nginx_vhost_base_vars(
+            {
+                "vaultwarden_rocket_port": 8000,
+                "nginx_vhost_name": "vaultwarden",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": ["origin.example.com"],
+                "nginx_client_max_body_size": "525M",
+            }
+        )
         tasks = [
             {
                 "name": "Compute Vaultwarden nginx_upstream",

@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +22,7 @@ from filter_plugins.pm_filters import FilterModule
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEST_PLUGINS_DIR = REPO_ROOT / "test_plugins"
 FILTER_PLUGINS_DIR = REPO_ROOT / "filter_plugins"
+NGINX_DEFAULTS_PATH = REPO_ROOT / "roles" / "nginx" / "defaults" / "main.yml"
 
 
 @dataclass(frozen=True)
@@ -84,17 +85,102 @@ def parse_unit_sections(path: Path) -> dict[str, list[tuple[str, str]]]:
     """Parse an INI-style systemd unit file into ordered section entries."""
     sections: dict[str, list[tuple[str, str]]] = {}
     current: str | None = None
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line[0] in ("#", ";"):
+    pending_line = ""
+
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        stripped = raw_line.strip()
+        if not pending_line and (not stripped or stripped[0] in ("#", ";")):
             continue
+
+        if raw_line.endswith("\\"):
+            chunk = raw_line[:-1].strip() if pending_line else raw_line[:-1]
+            pending_line = (
+                f"{pending_line} {chunk}" if pending_line else chunk
+            )
+            continue
+
+        if pending_line:
+            line = f"{pending_line} {raw_line.strip()}"
+            pending_line = ""
+        else:
+            line = raw_line
+
+        line = line.strip()
         if line.startswith("[") and line.endswith("]"):
             current = line[1:-1]
             sections.setdefault(current, [])
-        elif "=" in line and current is not None:
+            continue
+
+        if "=" in line and current is not None:
             key, val = line.split("=", 1)
             sections[current].append((key.strip(), val.strip()))
+
+    if pending_line and "=" in pending_line and current is not None:
+        key, val = pending_line.split("=", 1)
+        sections[current].append((key.strip(), val.strip()))
+
     return sections
+
+
+def normalize_when(when: object) -> list[str]:
+    """Normalize an Ansible when: clause into a list of strings."""
+    if when is None:
+        return []
+    if isinstance(when, str):
+        return [when]
+    if isinstance(when, list):
+        return [str(item) for item in when if item is not None]
+    return [str(when)]
+
+
+def extract_strings(value: object) -> list[str]:
+    """Extract string entries from a scalar string or list value."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, str)]
+    return []
+
+
+def walk_tasks(
+    items: object,
+    inherited_when: tuple[str, ...] = (),
+) -> Iterator[tuple[dict[str, object], tuple[str, ...]]]:
+    """Recursively yield tasks and inherited when: clauses."""
+    if not isinstance(items, list):
+        return
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        effective_when = inherited_when + tuple(
+            normalize_when(item.get("when"))
+        )
+        yield item, effective_when
+        for key in ("block", "rescue", "always"):
+            if key in item:
+                yield from walk_tasks(item[key], effective_when)
+
+
+def load_nginx_vhost_base_vars(
+    overrides: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """Load roles/nginx defaults with probe-safe certbot overrides."""
+    raw_defaults = load_yaml(NGINX_DEFAULTS_PATH)
+    if not isinstance(raw_defaults, dict):
+        raise TypeError(
+            f"Expected mapping in {NGINX_DEFAULTS_PATH}, "
+            f"got {type(raw_defaults).__name__}"
+        )
+    base_vars: dict[str, object] = copy.deepcopy(raw_defaults)
+    base_vars.update(
+        {
+            "nginx_certbot_enabled": False,
+            "nginx_certbot_email": "",
+        }
+    )
+    if overrides is not None:
+        base_vars.update(copy.deepcopy(dict(overrides)))
+    return base_vars
 
 
 def assert_disabled_role_skips(

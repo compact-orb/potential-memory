@@ -14,9 +14,11 @@ import yaml
 
 from tests.ansible_test_helpers import (
     ProbeCase,
+    load_nginx_vhost_base_vars,
     load_yaml,
     make_jinja_env,
     run_assertion_probe_batch,
+    walk_tasks,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -191,22 +193,14 @@ class TestNginxVhostRole(unittest.TestCase):
         vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
         assert isinstance(vhost_tasks, list)
         assert_task = vhost_tasks[0]
-        base_vars = {
-            "nginx_vhost_name": "vaultwarden",
-            "nginx_cert_domain": "origin.example.com",
-            "nginx_server_names": ["origin.example.com"],
-            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
-            "nginx_client_max_body_size": "10M",
-            "nginx_trusted_proxies": [],
-            "nginx_real_ip_header": "X-Forwarded-For",
-            "nginx_proxy_read_timeout": "",
-            "nginx_extra_location_config": [],
-            "nginx_upstream": "http://[::1]:8000",
-            "nginx_upstream_keepalive": 16,
-            "nginx_subpath": "",
-            "nginx_certbot_enabled": False,
-            "nginx_certbot_email": "",
-        }
+        base_vars = load_nginx_vhost_base_vars(
+            {
+                "nginx_vhost_name": "vaultwarden",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": ["origin.example.com"],
+                "nginx_upstream": "http://[::1]:8000",
+            }
+        )
         cases = (
             ProbeCase("valid_bracketed_loopback", {}, expect_pass=True),
             ProbeCase(
@@ -303,22 +297,15 @@ class TestNginxVhostRole(unittest.TestCase):
 
         # Live Ansible assertion checks for valid/invalid subpath inputs
         assert_task = vhost_tasks[0]
-        base_vars = {
-            "nginx_vhost_name": "vaultwarden",
-            "nginx_cert_domain": "origin.example.com",
-            "nginx_server_names": ["origin.example.com"],
-            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
-            "nginx_client_max_body_size": "10M",
-            "nginx_trusted_proxies": [],
-            "nginx_real_ip_header": "X-Forwarded-For",
-            "nginx_proxy_read_timeout": "",
-            "nginx_extra_location_config": [],
-            "nginx_upstream": "http://127.0.0.1:8000",
-            "nginx_upstream_keepalive": 16,
-            "nginx_subpath": "/vault",
-            "nginx_certbot_enabled": False,
-            "nginx_certbot_email": "",
-        }
+        base_vars = load_nginx_vhost_base_vars(
+            {
+                "nginx_vhost_name": "vaultwarden",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": ["origin.example.com"],
+                "nginx_upstream": "http://127.0.0.1:8000",
+                "nginx_subpath": "/vault",
+            }
+        )
         redacted_subpaths = (
             ("subpath_no_slash", "no-slash", "Invalid nginx_subpath"),
             ("subpath_trailing", "/trailing/", "Invalid nginx_subpath"),
@@ -821,28 +808,14 @@ class TestNginxVhostRole(unittest.TestCase):
         roles_dir = REPO_ROOT / "roles"
         violations: list[str] = []
 
-        def _walk(
-            items: object, path: Path, inherited_when: bool
-        ) -> None:
-            if not isinstance(items, list):
-                return
-            for task in items:
-                if not isinstance(task, dict):
-                    continue
-                has_when = inherited_when or ("when" in task)
+        for yml_path in sorted(roles_dir.glob("*/tasks/*.yml")):
+            for task, when_clauses in walk_tasks(load_yaml(yml_path)):
                 meta_val = task.get(
                     "ansible.builtin.meta", task.get("meta")
                 )
-                if meta_val == "flush_handlers" and has_when:
-                    violations.append(
-                        f"{path.relative_to(REPO_ROOT)}: {task.get('name')}"
-                    )
-                for key in ("block", "rescue", "always"):
-                    if key in task:
-                        _walk(task[key], path, has_when)
-
-        for yml_path in sorted(roles_dir.glob("*/tasks/*.yml")):
-            _walk(load_yaml(yml_path), yml_path, inherited_when=False)
+                if meta_val == "flush_handlers" and when_clauses:
+                    rel = yml_path.relative_to(REPO_ROOT)
+                    violations.append(f"{rel}: {task.get('name')}")
 
         self.assertEqual(
             violations,
@@ -897,23 +870,18 @@ class TestNginxVhostRole(unittest.TestCase):
         vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
         assert isinstance(vhost_tasks, list)
         assert_task = vhost_tasks[0]
-        base_vars = {
-            "nginx_vhost_name": "gcm-control",
-            "nginx_cert_domain": "origin.example.com",
-            "nginx_server_names": ["origin.example.com"],
-            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
-            "nginx_client_max_body_size": "64k",
-            "nginx_trusted_proxies": [],
-            "nginx_real_ip_header": "X-Forwarded-For",
-            "nginx_proxy_read_timeout": "",
-            "nginx_extra_location_config": [],
-            "nginx_upstream": "http://unix:/run/gcm-control/control.sock",
-            "nginx_upstream_keepalive": 16,
-            "nginx_subpath": "",
-            "nginx_location_path": "/v1/",
-            "nginx_certbot_enabled": False,
-            "nginx_certbot_email": "",
-        }
+        base_vars = load_nginx_vhost_base_vars(
+            {
+                "nginx_vhost_name": "gcm-control",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": ["origin.example.com"],
+                "nginx_client_max_body_size": "64k",
+                "nginx_upstream": (
+                    "http://unix:/run/gcm-control/control.sock"
+                ),
+                "nginx_location_path": "/v1/",
+            }
+        )
         cases = (
             ProbeCase("valid_unix_default", {}, expect_pass=True),
             ProbeCase(
