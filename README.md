@@ -325,9 +325,12 @@ vaultwarden_real_ip_header: "X-Forwarded-For"
   `/etc/nginx/bunny-realip.conf` is only included on vhosts with
   `*_allow_edge_only: true`, so `vaultwarden_trusted_proxies` is only needed
   for non-Bunny proxies or vhosts without `allow_edge_only`.
-- **Separate Web Vault (`USE="-web"`):** `vaultwarden_web_vault_enabled`
-  defaults to `false`, so serve the Web Vault separately (e.g. Bunny Storage
-  behind Bunny CDN).
+- **Web Vault (`www-apps/vaultwarden-web`):** `vaultwarden_web_vault_enabled`
+  defaults to `true` and `vaultwarden_web_vault_folder` defaults to
+  `/usr/share/webapps/vaultwarden-web` (matching Gentoo's
+  `app-admin/vaultwarden[web]` package). Set
+  `vaultwarden_web_vault_enabled: false` in `/etc/ansible/local-vars.yml` if
+  you serve the Web Vault separately (e.g. Bunny Storage behind Bunny CDN).
 - **Operator-managed secret files (`root:root`, `0600`):**
   - `/etc/vaultwarden/secrets.env`: Vaultwarden secrets (for example
     `ADMIN_TOKEN=...`, `PUSH_INSTALLATION_ID=...`, `PUSH_INSTALLATION_KEY=...`).

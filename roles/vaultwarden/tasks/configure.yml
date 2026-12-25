@@ -19,6 +19,8 @@
         (not (vaultwarden_certbot_enabled | bool))
         or ((vaultwarden_certbot_email | length > 0)
             and (vaultwarden_certbot_email is match('^[^-\\s][^\\s]*\\Z')))
+      - vaultwarden_web_vault_folder is match('^/[A-Za-z0-9._/-]+\\Z')
+      - "'..' not in vaultwarden_web_vault_folder.split('/')"
       - vaultwarden_extra_env is mapping
       - >-
         (vaultwarden_extra_env.keys() | list
@@ -31,6 +33,7 @@
     fail_msg: >-
       Set vaultwarden_domain (https://<host>[:port][/path]),
       vaultwarden_origin_domain (hostname), matching vaultwarden_subpath,
+      valid vaultwarden_web_vault_folder (absolute path without '..'),
       valid vaultwarden_extra_env (uppercase keys, single-line values),
       and vaultwarden_certbot_email when Certbot is enabled.
     quiet: true

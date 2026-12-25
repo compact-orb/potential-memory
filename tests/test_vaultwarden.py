@@ -125,7 +125,11 @@ class TestVaultwardenRole(unittest.TestCase):
         self.assertIn("DATA_FOLDER=/var/lib/vaultwarden", rendered)
         self.assertIn("TMP_FOLDER=/var/cache/vaultwarden/tmp", rendered)
         self.assertIn("DOMAIN=https://vault.example.com", rendered)
-        self.assertIn("WEB_VAULT_ENABLED=false", rendered)
+        self.assertIn("WEB_VAULT_ENABLED=true", rendered)
+        self.assertIn(
+            "WEB_VAULT_FOLDER=/usr/share/webapps/vaultwarden-web",
+            rendered,
+        )
         self.assertIn("SIGNUPS_ALLOWED=false", rendered)
         self.assertIn("INVITATIONS_ALLOWED=false", rendered)
         self.assertIn("PUSH_ENABLED=false", rendered)
@@ -136,6 +140,83 @@ class TestVaultwardenRole(unittest.TestCase):
         org_pos = rendered.index("ORG_CREATION_USERS=none")
         smtp_pos = rendered.index("SMTP_PORT=587")
         self.assertLess(org_pos, smtp_pos)
+
+        ctx["vaultwarden_web_vault_enabled"] = False
+        disabled = env.get_template("vaultwarden.conf.j2").render(ctx)
+        self.assertIn("WEB_VAULT_ENABLED=false", disabled)
+        self.assertIn(
+            "WEB_VAULT_FOLDER=/usr/share/webapps/vaultwarden-web",
+            disabled,
+        )
+
+    def test_vaultwarden_web_vault_folder_assertions(self) -> None:
+        cfg_tasks = yaml.safe_load(
+            (ROLE_DIR / "tasks" / "configure.yml").read_text(encoding="utf-8")
+        )
+        assert_task = cfg_tasks[0]
+        base_vars = dict(_load_defaults())
+        base_vars.update(
+            {
+                "vaultwarden_domain": "https://vault.example.com",
+                "vaultwarden_origin_domain": "origin.example.com",
+                "vaultwarden_certbot_enabled": False,
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp_str:
+            pb = Path(tmp_str) / "probe.yml"
+
+            def _run(overrides: dict[str, object]) -> int:
+                vars_map = dict(base_vars)
+                vars_map.update(overrides)
+                pb.write_text(
+                    yaml.safe_dump(
+                        [
+                            {
+                                "name": "Probe vaultwarden assertions",
+                                "hosts": "localhost",
+                                "connection": "local",
+                                "gather_facts": False,
+                                "vars": vars_map,
+                                "tasks": [assert_task],
+                            }
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                res = subprocess.run(
+                    ["ansible-playbook", "--inventory=localhost,", str(pb)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                return res.returncode
+
+            self.assertEqual(_run({}), 0)
+            self.assertEqual(
+                _run({"vaultwarden_web_vault_folder": "/opt/vw-web/dist"}),
+                0,
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_web_vault_folder": ""}),
+                0,
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_web_vault_folder": "web-vault"}),
+                0,
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_web_vault_folder": "/usr/share/../etc"}),
+                0,
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_web_vault_folder": "/usr/share/bad;path"}),
+                0,
+            )
+            self.assertNotEqual(
+                _run({"vaultwarden_web_vault_folder": "/usr/share/bad\npath"}),
+                0,
+            )
 
     def test_shared_nginx_conf_catch_all(self) -> None:
         conf = (NGINX_ROLE_DIR / "files" / "nginx.conf").read_text(
@@ -946,6 +1027,9 @@ class TestVaultwardenRole(unittest.TestCase):
             "vaultwarden_subpath": "",
             "vaultwarden_certbot_enabled": True,
             "vaultwarden_certbot_email": "ops@example.com",
+            "vaultwarden_web_vault_folder": (
+                "/usr/share/webapps/vaultwarden-web"
+            ),
             "vaultwarden_extra_env": {"SMTP_PORT": "587"},
         }
         with tempfile.TemporaryDirectory() as tmp_str:
