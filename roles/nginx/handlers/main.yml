@@ -1,9 +1,4 @@
 ---
-- name: Reload systemd manager
-  ansible.builtin.systemd_service:
-    daemon_reload: true
-  when: systemd_is_booted
-
 - name: Check nginx.service active  # noqa: command-instead-of-module
   ansible.builtin.command:
     cmd: systemctl is-active --quiet nginx.service

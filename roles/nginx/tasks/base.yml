@@ -105,7 +105,6 @@
     - update-bunny-ips.timer
     - nginx-edge-firewall.service
   register: _nginx_edge_units
-  notify: Reload systemd manager
 
 - name: Install /etc/nginx/nginx.conf
   ansible.builtin.copy:

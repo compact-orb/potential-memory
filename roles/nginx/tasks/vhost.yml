@@ -172,6 +172,12 @@
       {{ (_nginx_cert_initial.results
           | selectattr('stat.exists') | list | length) == 2 }}
 
+# Reset per-invocation fact to prevent host-scoped state leakage across
+# sequential role inclusions in local.yml.
+- name: Reset NGINX vhost restart state fact
+  ansible.builtin.set_fact:
+    nginx_vhost_restarted: false
+
 - name: Bootstrap HTTP-only vhost and issue Certbot certificate
   when:
     - nginx_certbot_enabled | bool
@@ -211,17 +217,26 @@
         - systemd_is_booted
         - _acme_vhost_template.changed
         - not _acme_nginx_start.changed
-        - not (_nginx_gcm_group | default({})).changed | default(false)
+        - not (nginx_restart_needed | default(false) | bool)
 
-    - name: Restart nginx for gcm-control group  # noqa: no-handler
+    # Full restart instead of reload so NGINX picks up new supplementary groups.
+    - name: Restart nginx for ACME challenge config  # noqa: no-handler
       ansible.builtin.systemd_service:
         name: nginx.service
         state: restarted
-      register: _acme_nginx_group_restart
+      register: _acme_nginx_restart
       when:
         - systemd_is_booted
-        - (_nginx_gcm_group | default({})).changed | default(false)
+        - nginx_restart_needed | default(false) | bool
         - not _acme_nginx_start.changed
+
+    - name: Record NGINX restart during ACME bootstrap
+      ansible.builtin.set_fact:
+        nginx_vhost_restarted: true
+      when:
+        - >-
+          (_acme_nginx_start.changed | default(false))
+          or (_acme_nginx_restart.changed | default(false))
 
     - name: Issue TLS certificate with Certbot webroot
       ansible.builtin.command:
