@@ -18,27 +18,29 @@ Sibling checkouts may exist at `../<repo>`:
 
 ## Invariants & Conventions
 
-- **Verified `ansible-pull` parity with `solid-octo-couscous`:** Keep
-  `roles/ansible_pull/files/{repo.asc,github.asc,ansible-pull-check.sh,verified-ansible-pull}`
-  byte-identical to `solid-octo-couscous/roles/ansible_pull/files/`. Both
-  repositories install these four files to the same paths on co-hosted machines
+- **Verified `ansible-pull` parity with `solid-octo-couscous`:** Keep the four
+  shared files under `roles/ansible_pull/files/` (`repo.asc`, `github.asc`,
+  `ansible-pull-check.sh`, and `verified-ansible-pull`) byte-identical to
+  `solid-octo-couscous/roles/ansible_pull/files/`. Both repositories install
+  these four files to the same paths on co-hosted machines
   (`/etc/ansible/repo.asc`, `/etc/ansible/github.asc`,
   `/usr/local/bin/ansible-pull-check.sh`, and
   `/usr/local/sbin/verified-ansible-pull`), and `solid-octo-couscous` inherits
   `potential-memory`'s AppArmor profile. `solid-octo-couscous` CI fails
   deterministically on any diff against `potential-memory` `main`, so any change
   to these four files must be synced to `compact-orb/solid-octo-couscous` (along
-  with matching unit tests in `tests/test_ansible_pull_check.py` when
-  applicable).
+  with matching unit tests in `tests/test_ansible_pull_check.py` and
+  `tests/test_verified_ansible_pull.py` when applicable).
 - **Overlay allowlist parity with `fluffy-couscous`:** Keep community overlay
   entries in `roles/portage/defaults/main.yml` aligned with
   `fluffy-couscous/portage/stage3/package.{mask,unmask}/overlays`.
-- **Line length & linting:** Keep all shell scripts and Python files under
-  `tests/`, `scripts/`, and `roles/` within the 80-column limit enforced by
-  `./lint.sh`, and keep YAML files within `yamllint`'s 80-column limit.
-- **GitHub Actions conventions:** Keep `actions/checkout@v7` unpinned by major
-  tag with `persist-credentials: false`, and declare integer `timeout-minutes`
-  on every execution job.
+- **Line length & linting:** Keep all repository shell scripts (`*.sh` and
+  bash-shebang files) and Python files under `tests/` and `roles/` (plus
+  `scripts/` when present) within the 80-column limit enforced by `./lint.sh`,
+  and keep YAML files within `yamllint`'s 80-column limit.
+- **GitHub Actions conventions:** Workflows pin `actions/checkout@v7` to its
+  major tag with `persist-credentials: false`, and declare integer
+  `timeout-minutes` on every execution job.
 
 ## Verification
 
@@ -52,8 +54,9 @@ byte-identical parity against a sibling `../solid-octo-couscous` checkout:
 
 ```bash
 ./lint.sh
-diff -u roles/ansible_pull/files/repo.asc ../solid-octo-couscous/roles/ansible_pull/files/repo.asc
-diff -u roles/ansible_pull/files/github.asc ../solid-octo-couscous/roles/ansible_pull/files/github.asc
-diff -u roles/ansible_pull/files/ansible-pull-check.sh ../solid-octo-couscous/roles/ansible_pull/files/ansible-pull-check.sh
-diff -u roles/ansible_pull/files/verified-ansible-pull ../solid-octo-couscous/roles/ansible_pull/files/verified-ansible-pull
+for f in repo.asc github.asc ansible-pull-check.sh verified-ansible-pull; do
+  diff --unified \
+    "roles/ansible_pull/files/${f}" \
+    "../solid-octo-couscous/roles/ansible_pull/files/${f}"
+done
 ```

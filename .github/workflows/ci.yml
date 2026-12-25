@@ -29,7 +29,8 @@ jobs:
     env:
       PATH: /usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/bin
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout Repository
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -148,7 +149,7 @@ jobs:
             github.asc \
             ansible-pull-check.sh \
             verified-ansible-pull; do
-            if ! diff -u \
+            if ! diff --unified \
               "roles/ansible_pull/files/${file}" \
               "solid-octo-couscous/roles/ansible_pull/files/${file}"; then
               failed=1
