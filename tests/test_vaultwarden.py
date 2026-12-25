@@ -245,13 +245,21 @@ class TestVaultwardenRole(unittest.TestCase):
         _, base_include = includes[1]
         self.assertNotIn("vars", base_include)
         _, vhost_include = includes[2]
-        self.assertNotIn("nginx_service_validate_only", vhost_include["vars"])
+        vhost_vars = vhost_include["vars"]
+        self.assertNotIn("nginx_service_validate_only", vhost_vars)
+        self.assertIs(vhost_vars.get("nginx_skip_validation"), True)
         self.assertEqual(
-            vhost_include["vars"]["nginx_service_prefix"], "vaultwarden"
+            preflight_include["vars"]["nginx_service_vhost"],
+            vhost_vars["nginx_service_vhost"],
         )
-        self.assertEqual(
-            vhost_include["vars"]["nginx_service_vhost_name"], "vaultwarden"
+        service_vhost = vhost_vars["nginx_service_vhost"]
+        self.assertEqual(service_vhost["prefix"], "vaultwarden")
+        self.assertEqual(service_vhost["vhost_name"], "vaultwarden")
+        configure_text = (ROLE_DIR / "tasks" / "configure.yml").read_text(
+            encoding="utf-8"
         )
+        self.assertIn("&vaultwarden_nginx_vhost", configure_text)
+        self.assertIn("*vaultwarden_nginx_vhost", configure_text)
 
     def test_backup_script_help_and_validation_errors(self) -> None:
         help_res = subprocess.run(
@@ -815,23 +823,49 @@ class TestVaultwardenRole(unittest.TestCase):
         cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(cfg_tasks, list)
         preflight_task = cfg_tasks[1]
+        service_vhost_tasks = load_yaml(
+            REPO_ROOT / "roles" / "nginx" / "tasks" / "service_vhost.yml"
+        )
+        assert isinstance(service_vhost_tasks, list)
+        vhost_expr = service_vhost_tasks[0]["vars"]["nginx_vhost"]
+        nginx_defaults = load_yaml(
+            REPO_ROOT / "roles" / "nginx" / "defaults" / "main.yml"
+        )
+        assert isinstance(nginx_defaults, dict)
         defaults = load_yaml(DEFAULTS_PATH)
         assert isinstance(defaults, dict)
-        base_vars = dict(defaults)
+        base_vars = dict(nginx_defaults)
+        base_vars.update(defaults)
         base_vars.update(
             {
                 "vaultwarden_origin_domain": "origin.example.com",
                 "vaultwarden_certbot_enabled": False,
+                "_nginx_tls_ready": True,
             }
+        )
+        vhost_tmpl = str(
+            REPO_ROOT / "roles" / "nginx" / "templates" / "vhost.conf.j2"
         )
         tasks = [
             preflight_task,
             {
-                "name": "Verify extracted server_names",
+                "name": "Verify stateless preflight and rendered server_name",
+                "vars": {
+                    "nginx_service_vhost": preflight_task["vars"][
+                        "nginx_service_vhost"
+                    ],
+                    "nginx_vhost": vhost_expr,
+                },
                 "ansible.builtin.assert": {
                     "that": [
-                        "_nginx_service_vhost.nginx_server_names "
-                        "== ['origin.example.com', 'vault.example.com']"
+                        "(hostvars[inventory_hostname].keys() "
+                        "| select('match', '^_nginx_') "
+                        "| list | length) == 0",
+                        "'server_name origin.example.com vault.example.com;' "
+                        f"in lookup('ansible.builtin.template', "
+                        f"{vhost_tmpl!r})",
+                        "expected_location in "
+                        f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
                     ]
                 },
             },
@@ -842,6 +876,7 @@ class TestVaultwardenRole(unittest.TestCase):
                 {
                     "vaultwarden_domain": "https://vault.example.com",
                     "vaultwarden_subpath": "",
+                    "expected_location": "location / {",
                 },
                 expect_pass=True,
             ),
@@ -852,6 +887,7 @@ class TestVaultwardenRole(unittest.TestCase):
                         "https://vault.example.com:8443/secret"
                     ),
                     "vaultwarden_subpath": "/secret",
+                    "expected_location": "location ^~ /secret/ {",
                 },
                 expect_pass=True,
             ),
@@ -869,25 +905,48 @@ class TestVaultwardenRole(unittest.TestCase):
         cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(cfg_tasks, list)
         preflight_task = cfg_tasks[1]
+        service_vhost_tasks = load_yaml(
+            REPO_ROOT / "roles" / "nginx" / "tasks" / "service_vhost.yml"
+        )
+        assert isinstance(service_vhost_tasks, list)
+        vhost_expr = service_vhost_tasks[0]["vars"]["nginx_vhost"]
+        nginx_defaults = load_yaml(
+            REPO_ROOT / "roles" / "nginx" / "defaults" / "main.yml"
+        )
+        assert isinstance(nginx_defaults, dict)
         defaults = load_yaml(DEFAULTS_PATH)
         assert isinstance(defaults, dict)
-        base_vars = dict(defaults)
+        base_vars = dict(nginx_defaults)
+        base_vars.update(defaults)
         base_vars.update(
             {
                 "vaultwarden_domain": "https://vault.example.com",
                 "vaultwarden_origin_domain": "origin.example.com",
                 "vaultwarden_certbot_enabled": False,
                 "vaultwarden_rocket_port": 8000,
+                "_nginx_tls_ready": True,
             }
+        )
+        vhost_tmpl = str(
+            REPO_ROOT / "roles" / "nginx" / "templates" / "vhost.conf.j2"
         )
         tasks = [
             preflight_task,
             {
-                "name": "Verify formatted nginx_upstream",
+                "name": "Verify stateless preflight and rendered upstream",
+                "vars": {
+                    "nginx_service_vhost": preflight_task["vars"][
+                        "nginx_service_vhost"
+                    ],
+                    "nginx_vhost": vhost_expr,
+                },
                 "ansible.builtin.assert": {
                     "that": [
-                        "_nginx_service_vhost.nginx_upstream "
-                        "== expected_upstream"
+                        "(hostvars[inventory_hostname].keys() "
+                        "| select('match', '^_nginx_') "
+                        "| list | length) == 0",
+                        "expected_upstream_server in "
+                        f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
                     ]
                 },
             },
@@ -897,7 +956,7 @@ class TestVaultwardenRole(unittest.TestCase):
                 "ipv4_unbracketed",
                 {
                     "vaultwarden_rocket_address": "127.0.0.1",
-                    "expected_upstream": "http://127.0.0.1:8000",
+                    "expected_upstream_server": "server 127.0.0.1:8000;",
                 },
                 expect_pass=True,
             ),
@@ -905,7 +964,7 @@ class TestVaultwardenRole(unittest.TestCase):
                 "ipv6_loopback_bracketed",
                 {
                     "vaultwarden_rocket_address": "::1",
-                    "expected_upstream": "http://[::1]:8000",
+                    "expected_upstream_server": "server [::1]:8000;",
                 },
                 expect_pass=True,
             ),

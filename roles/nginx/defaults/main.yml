@@ -44,6 +44,11 @@
 #                         by vhost.yml on each invocation and set to true when
 #                         NGINX starts or restarts during ACME bootstrap so
 #                         callers can skip a duplicate Restart nginx handler
+# Optional validation guard (invocation-scoped):
+#   nginx_skip_validation: set to true by callers that already ran preflight
+#                          validation via validate_vhost.yml or
+#                          service_vhost.yml (nginx_service_validate_only: true)
+#                          to avoid running validate_vhost.yml twice per play.
 nginx_certbot_enabled: true
 nginx_certbot_email: ""
 nginx_certbot_webroot: /var/lib/certbot/webroot
@@ -63,3 +68,4 @@ nginx_firewall_extra_cidrs: []
 nginx_allow_edge_only: false
 nginx_extra_location_config: []
 nginx_restart_needed: false
+nginx_skip_validation: false

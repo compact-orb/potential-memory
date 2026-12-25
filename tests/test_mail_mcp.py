@@ -156,16 +156,26 @@ class TestMailMcpRole(unittest.TestCase):
         self.assertNotIn("vars", base_include)
         _, vhost_include = includes[2]
         vhost_vars = vhost_include["vars"]
-        self.assertEqual(vhost_vars["nginx_service_prefix"], "mail_mcp")
-        self.assertEqual(vhost_vars["nginx_service_vhost_name"], "mail-mcp")
+        self.assertNotIn("nginx_service_validate_only", vhost_vars)
+        self.assertIs(vhost_vars.get("nginx_skip_validation"), True)
+        self.assertEqual(
+            preflight_include["vars"]["nginx_service_vhost"],
+            vhost_vars["nginx_service_vhost"],
+        )
+        service_vhost = vhost_vars["nginx_service_vhost"]
+        self.assertEqual(service_vhost["prefix"], "mail_mcp")
+        self.assertEqual(service_vhost["vhost_name"], "mail-mcp")
         self.assertIn(
-            "mail_mcp_auth_proxy_port", vhost_vars["nginx_service_upstream"]
+            "mail_mcp_auth_proxy_port", service_vhost["upstream"]
         )
-        self.assertNotIn(
-            "mail_mcp_http_port", vhost_vars["nginx_service_upstream"]
+        self.assertNotIn("mail_mcp_http_port", service_vhost["upstream"])
+        self.assertIs(service_vhost["proxy_buffering"], False)
+        self.assertNotIn("subpath", service_vhost)
+        configure_text = (ROLE_DIR / "tasks" / "configure.yml").read_text(
+            encoding="utf-8"
         )
-        self.assertIs(vhost_vars["nginx_service_proxy_buffering"], False)
-        self.assertNotIn("nginx_service_subpath", vhost_vars)
+        self.assertIn("&mail_mcp_nginx_vhost", configure_text)
+        self.assertIn("*mail_mcp_nginx_vhost", configure_text)
 
         svcs = {
             t["ansible.builtin.systemd_service"]["name"]: t[
@@ -333,25 +343,50 @@ class TestMailMcpRole(unittest.TestCase):
         cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(cfg_tasks, list)
         preflight_task = cfg_tasks[1]
+        service_vhost_tasks = load_yaml(
+            REPO_ROOT / "roles" / "nginx" / "tasks" / "service_vhost.yml"
+        )
+        assert isinstance(service_vhost_tasks, list)
+        vhost_expr = service_vhost_tasks[0]["vars"]["nginx_vhost"]
+        nginx_defaults = load_yaml(
+            REPO_ROOT / "roles" / "nginx" / "defaults" / "main.yml"
+        )
+        assert isinstance(nginx_defaults, dict)
         defaults = load_yaml(DEFAULTS_PATH)
         assert isinstance(defaults, dict)
-        base_vars = dict(defaults)
+        base_vars = dict(nginx_defaults)
+        base_vars.update(defaults)
         base_vars.update(
             {
                 "mail_mcp_domain": "https://mail.example.com",
                 "mail_mcp_origin_domain": "origin.example.com",
                 "mail_mcp_certbot_enabled": False,
                 "mail_mcp_auth_proxy_port": 8002,
+                "_nginx_tls_ready": True,
             }
+        )
+        vhost_tmpl = str(
+            REPO_ROOT / "roles" / "nginx" / "templates" / "vhost.conf.j2"
         )
         tasks = [
             preflight_task,
             {
-                "name": "Verify formatted nginx_upstream",
+                "name": "Verify stateless preflight and rendered upstream",
+                "vars": {
+                    "nginx_service_vhost": preflight_task["vars"][
+                        "nginx_service_vhost"
+                    ],
+                    "nginx_vhost": vhost_expr,
+                },
                 "ansible.builtin.assert": {
                     "that": [
-                        "_nginx_service_vhost.nginx_upstream "
-                        "== expected_upstream"
+                        "(hostvars[inventory_hostname].keys() "
+                        "| select('match', '^_nginx_') "
+                        "| list | length) == 0",
+                        "expected_upstream_server in "
+                        f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
+                        "'proxy_buffering off;' in "
+                        f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
                     ]
                 },
             },
@@ -361,7 +396,7 @@ class TestMailMcpRole(unittest.TestCase):
                 "ipv4_unbracketed",
                 {
                     "mail_mcp_auth_proxy_host": "127.0.0.1",
-                    "expected_upstream": "http://127.0.0.1:8002",
+                    "expected_upstream_server": "server 127.0.0.1:8002;",
                 },
                 expect_pass=True,
             ),
@@ -369,7 +404,7 @@ class TestMailMcpRole(unittest.TestCase):
                 "ipv6_loopback_bracketed",
                 {
                     "mail_mcp_auth_proxy_host": "::1",
-                    "expected_upstream": "http://[::1]:8002",
+                    "expected_upstream_server": "server [::1]:8002;",
                 },
                 expect_pass=True,
             ),

@@ -138,17 +138,29 @@ class TestGcmControlRole(unittest.TestCase):
         self.assertNotIn("vars", base_include)
         vhost_idx, vhost_include = includes[2]
         vhost_vars = vhost_include["vars"]
-        self.assertEqual(vhost_vars["nginx_service_prefix"], "gcm_control")
-        self.assertEqual(vhost_vars["nginx_service_vhost_name"], "gcm-control")
+        self.assertNotIn("nginx_service_validate_only", vhost_vars)
+        self.assertIs(vhost_vars.get("nginx_skip_validation"), True)
         self.assertEqual(
-            vhost_vars["nginx_service_upstream"],
+            preflight_include["vars"]["nginx_service_vhost"],
+            vhost_vars["nginx_service_vhost"],
+        )
+        service_vhost = vhost_vars["nginx_service_vhost"]
+        self.assertEqual(service_vhost["prefix"], "gcm_control")
+        self.assertEqual(service_vhost["vhost_name"], "gcm-control")
+        self.assertEqual(
+            service_vhost["upstream"],
             "http://unix:{{ gcm_control_socket_path }}",
         )
-        self.assertEqual(vhost_vars["nginx_service_location_path"], "/v1/")
-        self.assertIs(vhost_vars["nginx_service_proxy_buffering"], False)
+        self.assertEqual(service_vhost["location_path"], "/v1/")
+        self.assertIs(service_vhost["proxy_buffering"], False)
         self.assertIn(
             "_nginx_gcm_group", str(vhost_vars["nginx_service_restart_needed"])
         )
+        configure_text = (ROLE_DIR / "tasks" / "configure.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("&gcm_control_nginx_vhost", configure_text)
+        self.assertIn("*gcm_control_nginx_vhost", configure_text)
 
         restart_idx, restart_task = next(
             (i, t)

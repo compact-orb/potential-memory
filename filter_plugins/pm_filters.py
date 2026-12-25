@@ -3,27 +3,52 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from urllib.parse import urlsplit
+
+import yaml
 
 _TRUE_STRINGS = frozenset({"1", "on", "t", "true", "y", "yes"})
 _FALSE_STRINGS = frozenset({"", "0", "f", "false", "n", "no", "off"})
-_NGINX_VHOST_OPTION_KEYS = (
-    "certbot_enabled",
-    "certbot_email",
-    "certbot_webroot",
-    "client_max_body_size",
-    "trusted_proxies",
-    "real_ip_header",
-    "proxy_buffering",
-    "proxy_request_buffering",
-    "proxy_read_timeout",
-    "upstream_keepalive",
-    "subpath",
-    "location_path",
-    "allow_edge_only",
-    "extra_location_config",
-    "restart_needed",
+_NGINX_DEFAULTS_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "roles"
+    / "nginx"
+    / "defaults"
+    / "main.yml"
 )
+_NGINX_NON_VHOST_OPTION_KEYS = frozenset(
+    {
+        "nginx_bunny_cdn_enabled",
+        "nginx_firewall_enabled",
+        "nginx_firewall_allow_bunny",
+        "nginx_firewall_extra_cidrs",
+        "nginx_skip_validation",
+    }
+)
+
+
+def _load_nginx_vhost_option_keys() -> tuple[str, ...]:
+    """Derive per-vhost option keys from roles/nginx/defaults/main.yml."""
+    with _NGINX_DEFAULTS_PATH.open(encoding="utf-8") as handle:
+        raw = yaml.safe_load(handle)
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"Expected YAML mapping in {_NGINX_DEFAULTS_PATH}")
+    return tuple(
+        key.removeprefix("nginx_")
+        for key in raw
+        if isinstance(key, str)
+        and key.startswith("nginx_")
+        and key not in _NGINX_NON_VHOST_OPTION_KEYS
+    )
+
+
+_NGINX_VHOST_OPTION_KEYS = _load_nginx_vhost_option_keys()
+
+
+def nginx_vhost_option_keys(_unused: object = None) -> list[str]:
+    """Return authoritative per-vhost option keys from nginx defaults."""
+    return list(_NGINX_VHOST_OPTION_KEYS)
 
 
 def _as_bool(value: object) -> bool:
@@ -145,19 +170,12 @@ def parse_nginx_upstream(
 
 def build_nginx_vhost_vars(
     service_vars: object,
-    nginx_defaults: object = None,
 ) -> dict[str, object]:
-    """Build nginx_* vhost variables from service config and shared defaults."""
+    """Build nginx_* vhost variables from resolved service config."""
     if not isinstance(service_vars, Mapping):
         raise TypeError(
             f"Expected service_vars mapping, got {type(service_vars).__name__}"
         )
-    if nginx_defaults is not None and not isinstance(nginx_defaults, Mapping):
-        raise TypeError(
-            "Expected nginx_defaults mapping or None, "
-            f"got {type(nginx_defaults).__name__}"
-        )
-    defaults = nginx_defaults if nginx_defaults is not None else {}
 
     vhost_name = service_vars.get("vhost_name", "")
     origin_domain = service_vars.get("origin_domain", "")
@@ -184,11 +202,8 @@ def build_nginx_vhost_vars(
         "nginx_upstream": upstream,
     }
     for key in _NGINX_VHOST_OPTION_KEYS:
-        nginx_key = f"nginx_{key}"
         if key in service_vars:
-            result[nginx_key] = service_vars[key]
-        elif nginx_key in defaults:
-            result[nginx_key] = defaults[nginx_key]
+            result[f"nginx_{key}"] = service_vars[key]
     return result
 
 
@@ -201,5 +216,6 @@ class FilterModule:
             "pm_bracket_ipv6_host": bracket_ipv6_host,
             "pm_build_nginx_vhost_vars": build_nginx_vhost_vars,
             "pm_nginx_sync_bunny": nginx_sync_bunny,
+            "pm_nginx_vhost_option_keys": nginx_vhost_option_keys,
             "pm_parse_nginx_upstream": parse_nginx_upstream,
         }
