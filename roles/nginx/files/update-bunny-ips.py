@@ -147,18 +147,27 @@ def parse_networks(
 
 
 def _validate_bunny_network(
-    net: ipaddress.IPv4Network | ipaddress.IPv6Network, raw_item: str
+    net: ipaddress.IPv4Network | ipaddress.IPv6Network,
+    raw_item: str,
+    *,
+    enforce_min_prefix: bool = True,
 ) -> None:
-    min_prefix = (
-        MIN_BUNNY_IPV4_PREFIX
-        if isinstance(net, ipaddress.IPv4Network)
-        else MIN_BUNNY_IPV6_PREFIX
-    )
-    if net.prefixlen < min_prefix:
+    if net.prefixlen == 0:
         raise ValueError(
             f"Bunny feed IPv{net.version} CIDR prefix too broad "
-            f"(< /{min_prefix}): {raw_item!r}"
+            f"(/0): {raw_item!r}"
         )
+    if enforce_min_prefix:
+        min_prefix = (
+            MIN_BUNNY_IPV4_PREFIX
+            if isinstance(net, ipaddress.IPv4Network)
+            else MIN_BUNNY_IPV6_PREFIX
+        )
+        if net.prefixlen < min_prefix:
+            raise ValueError(
+                f"Bunny feed IPv{net.version} CIDR prefix too broad "
+                f"(< /{min_prefix}): {raw_item!r}"
+            )
     if (
         not net.is_global
         or net.is_private
@@ -174,7 +183,10 @@ def _validate_bunny_network(
 
 
 def parse_bunny_networks(
-    entries: list[str], *, family: int | None = None
+    entries: list[str],
+    *,
+    family: int | None = None,
+    enforce_min_prefix: bool = True,
 ) -> tuple[list[ipaddress.IPv4Network], list[ipaddress.IPv6Network]]:
     v4: list[ipaddress.IPv4Network] = []
     v6: list[ipaddress.IPv6Network] = []
@@ -187,7 +199,9 @@ def parse_bunny_networks(
             raise ValueError(
                 f"Expected IPv{family} address/CIDR, got {item!r}"
             )
-        _validate_bunny_network(net, item)
+        _validate_bunny_network(
+            net, item, enforce_min_prefix=enforce_min_prefix
+        )
         if isinstance(net, ipaddress.IPv4Network):
             v4.append(net)
         else:
@@ -210,7 +224,7 @@ def read_cached_geo(
             continue
         token = line.split()[0]
         entries.append(token)
-    return parse_bunny_networks(entries)
+    return parse_bunny_networks(entries, enforce_min_prefix=False)
 
 
 def render_bunny_geo(
