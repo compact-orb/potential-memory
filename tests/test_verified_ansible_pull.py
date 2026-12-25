@@ -405,6 +405,40 @@ class TestVerifiedAnsiblePull(unittest.TestCase):
         self.assertIn("--key-file=PATH", res.stdout)
         self.assertIn("Exit codes:", res.stdout)
 
+    def test_help_with_extra_arguments_exits_two(self) -> None:
+        cases = (
+            (("--help", "--extra"), "Unexpected argument: --extra"),
+            (("-h", "extra"), "Unexpected argument: extra"),
+            (
+                ("--directory=/tmp/repo", "--help"),
+                "Unexpected argument: --help",
+            ),
+        )
+        for args, expected_err in cases:
+            with self.subTest(args=args):
+                res = subprocess.run(
+                    [str(SCRIPT_PATH), *args],
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 2)
+                self.assertEqual(res.stdout, "")
+                self.assertIn(expected_err, res.stderr)
+                self.assertIn("Usage: verified-ansible-pull", res.stderr)
+
+    def test_unknown_argument_exits_two(self) -> None:
+        res = subprocess.run(
+            [str(SCRIPT_PATH), "--bogus=1"],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertEqual(res.stdout, "")
+        self.assertIn("Unknown argument: --bogus=1", res.stderr)
+        self.assertIn("Usage: verified-ansible-pull", res.stderr)
+
     def test_rollback_error_includes_stamp_repo_and_recovery(self) -> None:
         remote_dir = self.tmp / "rollback-remote"
         _create_git_repo(
