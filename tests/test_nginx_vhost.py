@@ -855,6 +855,113 @@ class TestNginxVhostRole(unittest.TestCase):
             cases=cases,
         )
 
+    def test_nginx_base_assertions(self) -> None:
+        base_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "base.yml")
+        defaults = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(base_tasks, list)
+        assert isinstance(defaults, dict)
+
+        assert_idx = next(
+            i
+            for i, t in enumerate(base_tasks)
+            if isinstance(t, dict) and "ansible.builtin.assert" in t
+        )
+        mkdir_idx = next(
+            i
+            for i, t in enumerate(base_tasks)
+            if isinstance(t, dict)
+            and t.get("ansible.builtin.file", {}).get("state") == "directory"
+        )
+        self.assertLess(assert_idx, mkdir_idx)
+
+        assert_task = base_tasks[assert_idx]
+        base_vars = {
+            "nginx_firewall_extra_cidrs": defaults[
+                "nginx_firewall_extra_cidrs"
+            ],
+            "nginx_certbot_webroot": defaults["nginx_certbot_webroot"],
+        }
+        cases = (
+            ProbeCase("valid_defaults", {}, expect_pass=True),
+            ProbeCase(
+                "valid_ipv4_and_ipv6_cidrs",
+                {
+                    "nginx_firewall_extra_cidrs": [
+                        "203.0.113.10",
+                        "203.0.113.0/24",
+                        "2001:db8::/32",
+                    ],
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "numeric_cidr_entry_rejected",
+                {"nginx_firewall_extra_cidrs": [12345]},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_firewall_extra_cidrs",),
+            ),
+            ProbeCase(
+                "bool_cidr_entry_rejected",
+                {"nginx_firewall_extra_cidrs": [True]},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_firewall_extra_cidrs",),
+            ),
+            ProbeCase(
+                "mapping_cidrs_rejected",
+                {"nginx_firewall_extra_cidrs": {"203.0.113.10": 1}},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_firewall_extra_cidrs",),
+            ),
+            ProbeCase(
+                "string_cidrs_rejected",
+                {"nginx_firewall_extra_cidrs": "203.0.113.10"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_firewall_extra_cidrs",),
+            ),
+            ProbeCase(
+                "malformed_cidr_entry_rejected",
+                {"nginx_firewall_extra_cidrs": ["203.0.113.10; bad"]},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_firewall_extra_cidrs",),
+            ),
+            ProbeCase(
+                "relative_webroot_rejected",
+                {"nginx_certbot_webroot": "var/lib/certbot/webroot"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_certbot_webroot",),
+            ),
+            ProbeCase(
+                "traversal_webroot_rejected",
+                {"nginx_certbot_webroot": "/var/lib/../etc"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_certbot_webroot",),
+            ),
+            ProbeCase(
+                "whitespace_webroot_rejected",
+                {"nginx_certbot_webroot": "/var/lib/certbot/web root"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_certbot_webroot",),
+            ),
+            ProbeCase(
+                "newline_webroot_rejected",
+                {"nginx_certbot_webroot": "/var/lib/certbot/webroot\n"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_certbot_webroot",),
+            ),
+            ProbeCase(
+                "non_string_webroot_rejected",
+                {"nginx_certbot_webroot": 123},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_certbot_webroot",),
+            ),
+        )
+        run_assertion_probe_batch(
+            self,
+            tasks=[assert_task],
+            base_vars=base_vars,
+            cases=cases,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
