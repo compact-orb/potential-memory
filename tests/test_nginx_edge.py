@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import importlib.util
+import io
 import ipaddress
 import os
 import subprocess
@@ -634,6 +636,185 @@ class TestUpdateBunnyIps(unittest.TestCase):
             self.assertEqual(
                 realip.read_text(encoding="utf-8"), "GOOD REALIP\n"
             )
+
+    def test_nginx_test_oserror_rolls_back_files(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            geo.write_text("GOOD GEO\n", encoding="utf-8")
+            realip.write_text("GOOD REALIP\n", encoding="utf-8")
+
+            def _fake_run(cmd, **_kwargs):
+                if cmd[:2] == ["systemctl", "is-active"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:2] == ["nginx", "-t"]:
+                    raise FileNotFoundError("nginx binary missing")
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                with self.assertRaisesRegex(
+                    FileNotFoundError, "nginx binary missing"
+                ):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertEqual(geo.read_text(encoding="utf-8"), "GOOD GEO\n")
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "GOOD REALIP\n"
+            )
+
+            geo.unlink()
+            realip.unlink()
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                with self.assertRaisesRegex(
+                    FileNotFoundError, "nginx binary missing"
+                ):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertFalse(geo.exists())
+            self.assertFalse(realip.exists())
+
+    def test_nginx_is_active_oserror_rolls_back_files(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            geo.write_text("GOOD GEO\n", encoding="utf-8")
+            realip.write_text("GOOD REALIP\n", encoding="utf-8")
+
+            def _fake_run(cmd, **_kwargs):
+                if cmd[:2] == ["systemctl", "is-active"]:
+                    raise FileNotFoundError("systemctl binary missing")
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                with self.assertRaisesRegex(
+                    FileNotFoundError, "systemctl binary missing"
+                ):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertEqual(geo.read_text(encoding="utf-8"), "GOOD GEO\n")
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "GOOD REALIP\n"
+            )
+
+            geo.unlink()
+            realip.unlink()
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                with self.assertRaisesRegex(
+                    FileNotFoundError, "systemctl binary missing"
+                ):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertFalse(geo.exists())
+            self.assertFalse(realip.exists())
+
+    def test_nginx_rollback_failure_logs_warning_and_reports_incomplete(
+        self,
+    ) -> None:
+        mod = _load_module()
+        for fail_stage in ("nginx_test", "reload", "nginx_test_oserror"):
+            with self.subTest(fail_stage=fail_stage):
+                with tempfile.TemporaryDirectory() as tmp_str:
+                    tmp = Path(tmp_str)
+                    geo = tmp / "bunny-geo.conf"
+                    realip = tmp / "bunny-realip.conf"
+                    geo.write_text("GOOD GEO\n", encoding="utf-8")
+                    realip.write_text("GOOD REALIP\n", encoding="utf-8")
+
+                    real_restore = mod._restore_file
+
+                    def _flaky_restore(
+                        path: Path,
+                        old_content: str | None,
+                        target: Path = geo,
+                        restore_fn=real_restore,
+                    ) -> None:
+                        if path == target:
+                            raise OSError("geo restore failed")
+                        restore_fn(path, old_content)
+
+                    def _fake_run(cmd, stage: str = fail_stage, **_kwargs):
+                        if cmd[:2] == ["systemctl", "is-active"]:
+                            return subprocess.CompletedProcess(cmd, 0, "", "")
+                        if cmd[:2] == ["nginx", "-t"]:
+                            if stage == "nginx_test":
+                                return subprocess.CompletedProcess(
+                                    cmd, 1, "", "bad cfg"
+                                )
+                            if stage == "nginx_test_oserror":
+                                raise FileNotFoundError("nginx missing")
+                            return subprocess.CompletedProcess(cmd, 0, "", "")
+                        if cmd[:3] == ["systemctl", "reload", "nginx.service"]:
+                            return subprocess.CompletedProcess(
+                                cmd, 1, "", "reload failed"
+                            )
+                        raise AssertionError(f"unexpected cmd: {cmd}")
+
+                    stderr_buf = io.StringIO()
+                    with (
+                        mock.patch.object(mod.subprocess, "run", _fake_run),
+                        mock.patch.object(mod, "_restore_file", _flaky_restore),
+                        contextlib.redirect_stderr(stderr_buf),
+                    ):
+                        if fail_stage == "nginx_test_oserror":
+                            with self.assertRaisesRegex(
+                                FileNotFoundError, "nginx missing"
+                            ):
+                                mod.update_nginx_files(
+                                    geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                                )
+                        else:
+                            with self.assertRaises(RuntimeError) as ctx:
+                                mod.update_nginx_files(
+                                    geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                                )
+                            err_msg = str(ctx.exception)
+                            self.assertIn("rollback incomplete", err_msg)
+                            self.assertNotIn("rolled back", err_msg)
+                            self.assertIn(str(geo), err_msg)
+
+                    stderr_out = stderr_buf.getvalue()
+                    self.assertIn("WARNING", stderr_out)
+                    self.assertIn(str(geo), stderr_out)
+                    self.assertIn("geo restore failed", stderr_out)
+                    self.assertEqual(
+                        realip.read_text(encoding="utf-8"), "GOOD REALIP\n"
+                    )
+
+        # Clean rollback reports "rolled back" and writes no stderr warning.
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            geo.write_text("GOOD GEO\n", encoding="utf-8")
+            realip.write_text("GOOD REALIP\n", encoding="utf-8")
+
+            def _fail_test(cmd, **_kwargs):
+                if cmd[:2] == ["systemctl", "is-active"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:2] == ["nginx", "-t"]:
+                    return subprocess.CompletedProcess(cmd, 1, "", "bad cfg")
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.object(mod.subprocess, "run", _fail_test),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertIn("rolled back", str(ctx.exception))
+            self.assertNotIn("rollback incomplete", str(ctx.exception))
+            self.assertEqual(stderr_buf.getvalue(), "")
 
     def test_main_acquires_exclusive_flock_and_waits_on_contention(
         self,
