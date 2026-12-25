@@ -136,6 +136,11 @@ class TestMailMcpRole(unittest.TestCase):
                 "mail_mcp_certbot_enabled": False,
             }
         )
+        certbot_email_err = (
+            "Invalid mail_mcp_certbot_email: required when "
+            "mail_mcp_certbot_enabled is true, must contain no "
+            "whitespace, and must not start with '-'."
+        )
         cases = (
             ProbeCase("valid_defaults", {}, expect_pass=True),
             ProbeCase(
@@ -167,6 +172,33 @@ class TestMailMcpRole(unittest.TestCase):
                 "trusted_proxy_without_cidr_rejected",
                 {"mail_mcp_auth_proxy_trusted_proxies": ["127.0.0.1"]},
                 expect_pass=False,
+            ),
+            ProbeCase(
+                "empty_certbot_email_rejected",
+                {
+                    "mail_mcp_certbot_enabled": True,
+                    "mail_mcp_certbot_email": "",
+                },
+                expect_pass=False,
+                expected_errors=(certbot_email_err,),
+            ),
+            ProbeCase(
+                "leading_dash_certbot_email_rejected",
+                {
+                    "mail_mcp_certbot_enabled": True,
+                    "mail_mcp_certbot_email": "-bad@example.com",
+                },
+                expect_pass=False,
+                expected_errors=(certbot_email_err,),
+            ),
+            ProbeCase(
+                "whitespace_certbot_email_rejected",
+                {
+                    "mail_mcp_certbot_enabled": True,
+                    "mail_mcp_certbot_email": "a b@example.com",
+                },
+                expect_pass=False,
+                expected_errors=(certbot_email_err,),
             ),
         )
         run_assertion_probe_batch(

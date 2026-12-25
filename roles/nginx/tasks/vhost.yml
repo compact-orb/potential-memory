@@ -185,18 +185,43 @@
         group: root
         mode: '0600'
       no_log: "{{ (nginx_subpath | length > 0) | bool }}"
-      notify: Reload nginx
+      register: _acme_vhost_template
+
+    - name: Validate NGINX config before ACME start or reload
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -t
+      changed_when: false
+      when: systemd_is_booted
 
     - name: Ensure nginx.service is running for ACME challenge
       ansible.builtin.systemd_service:
         name: nginx.service
         enabled: true
         state: started
+      register: _acme_nginx_start
       when: systemd_is_booted
 
-    - name: Flush handlers so NGINX serves ACME challenge
-      ansible.builtin.meta: flush_handlers
-      when: systemd_is_booted
+    - name: Reload nginx for ACME challenge config  # noqa: no-handler
+      ansible.builtin.systemd_service:
+        name: nginx.service
+        state: reloaded
+      when:
+        - systemd_is_booted
+        - _acme_vhost_template.changed
+        - not _acme_nginx_start.changed
+        - not (_nginx_gcm_group | default({})).changed | default(false)
+
+    - name: Restart nginx for gcm-control group  # noqa: no-handler
+      ansible.builtin.systemd_service:
+        name: nginx.service
+        state: restarted
+      register: _acme_nginx_group_restart
+      when:
+        - systemd_is_booted
+        - (_nginx_gcm_group | default({})).changed | default(false)
+        - not _acme_nginx_start.changed
 
     - name: Issue TLS certificate with Certbot webroot
       ansible.builtin.command:

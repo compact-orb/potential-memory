@@ -36,7 +36,9 @@
                and (mail_mcp_certbot_email | length > 0)
                and (mail_mcp_certbot_email is match('^[^-\s][^\s]*\Z'))) }}
       fail_msg: >-
-        Invalid mail_mcp_certbot_email: required when Certbot is enabled.
+        Invalid mail_mcp_certbot_email: required when
+        mail_mcp_certbot_enabled is true, must contain no whitespace, and
+        must not start with '-'.
     - name: mail_mcp_http_host
       ok: >-
         {{ mail_mcp_http_host is string
@@ -200,7 +202,6 @@
 
 - name: Flush handlers before starting mail-mcp and mcp-auth-proxy
   ansible.builtin.meta: flush_handlers
-  when: systemd_is_booted
 
 - name: Enable and start mail-mcp.service when config.toml exists
   ansible.builtin.systemd_service:

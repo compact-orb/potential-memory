@@ -79,7 +79,6 @@
 
 - name: Flush handlers before starting vaultwarden.service
   ansible.builtin.meta: flush_handlers
-  when: systemd_is_booted
 
 - name: Enable and start vaultwarden.service
   ansible.builtin.systemd_service:
@@ -143,11 +142,14 @@
   loop:
     - vaultwarden-backup.service
     - vaultwarden-backup.timer
-  notify: Reload systemd manager
+  register: _vaultwarden_backup_units
 
-- name: Flush handlers before configuring vaultwarden-backup.timer
-  ansible.builtin.meta: flush_handlers
-  when: systemd_is_booted
+- name: Reload systemd manager for backup timer units  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - systemd_is_booted
+    - _vaultwarden_backup_units.changed
 
 - name: Configure vaultwarden-backup.timer state
   ansible.builtin.systemd_service:
