@@ -6,6 +6,7 @@ from __future__ import annotations
 import unittest
 
 from filter_plugins import pm_filters as pf
+from tests.ansible_test_helpers import NGINX_DEFAULTS_PATH, load_yaml
 
 
 class TestPmFilters(unittest.TestCase):
@@ -17,11 +18,30 @@ class TestPmFilters(unittest.TestCase):
             "pm_bracket_ipv6_host",
             "pm_build_nginx_vhost_vars",
             "pm_nginx_sync_bunny",
+            "pm_nginx_vhost_option_keys",
             "pm_parse_nginx_upstream",
         }
         self.assertEqual(set(exported.keys()), expected_names)
         for name, fn in exported.items():
             self.assertTrue(callable(fn), msg=f"{name} must be callable")
+
+    def test_nginx_vhost_option_keys_derived_from_defaults(self) -> None:
+        raw_defaults = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(raw_defaults, dict)
+        non_vhost = {
+            "nginx_bunny_cdn_enabled",
+            "nginx_firewall_enabled",
+            "nginx_firewall_allow_bunny",
+            "nginx_firewall_extra_cidrs",
+            "nginx_skip_validation",
+        }
+        expected = [
+            key.removeprefix("nginx_")
+            for key in raw_defaults
+            if key.startswith("nginx_") and key not in non_vhost
+        ]
+        self.assertEqual(pf.nginx_vhost_option_keys(), expected)
+        self.assertEqual(pf.nginx_vhost_option_keys("ignored"), expected)
 
     def test_bracket_ipv6_host(self) -> None:
         cases = (
@@ -204,37 +224,24 @@ class TestPmFilters(unittest.TestCase):
                 vhost_name=123,  # type: ignore[arg-type]
             )
 
-    def test_build_nginx_vhost_vars_derives_host_dedups_and_falls_back(
+    def test_build_nginx_vhost_vars_derives_host_and_dedups(
         self,
     ) -> None:
-        nginx_defaults: dict[str, object] = {
-            "nginx_certbot_enabled": True,
-            "nginx_certbot_email": "",
-            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
-            "nginx_client_max_body_size": "10M",
-            "nginx_trusted_proxies": [],
-            "nginx_real_ip_header": "X-Forwarded-For",
-            "nginx_proxy_buffering": True,
-            "nginx_proxy_request_buffering": True,
-            "nginx_proxy_read_timeout": "",
-            "nginx_upstream_keepalive": 16,
-            "nginx_subpath": "",
-            "nginx_location_path": "",
-            "nginx_allow_edge_only": False,
-            "nginx_extra_location_config": [],
-            "nginx_restart_needed": False,
-        }
         built = pf.build_nginx_vhost_vars(
             {
                 "vhost_name": "vaultwarden",
                 "domain": "https://vault.example.com:8443/secret",
                 "origin_domain": "origin.example.com",
                 "upstream": "http://127.0.0.1:8000",
+                "certbot_enabled": True,
+                "certbot_webroot": "/var/lib/certbot/webroot",
                 "client_max_body_size": "525M",
+                "trusted_proxies": [],
+                "real_ip_header": "X-Forwarded-For",
                 "proxy_request_buffering": False,
                 "subpath": "/secret",
-            },
-            nginx_defaults=nginx_defaults,
+                "allow_edge_only": False,
+            }
         )
         self.assertEqual(built["nginx_vhost_name"], "vaultwarden")
         self.assertEqual(built["nginx_cert_domain"], "origin.example.com")
@@ -253,6 +260,7 @@ class TestPmFilters(unittest.TestCase):
         self.assertEqual(built["nginx_real_ip_header"], "X-Forwarded-For")
         self.assertEqual(built["nginx_trusted_proxies"], [])
         self.assertIs(built["nginx_allow_edge_only"], False)
+        self.assertNotIn("nginx_location_path", built)
 
         deduped = pf.build_nginx_vhost_vars(
             {
@@ -260,8 +268,7 @@ class TestPmFilters(unittest.TestCase):
                 "domain": "https://mail.example.com",
                 "origin_domain": "mail.example.com",
                 "upstream": "http://127.0.0.1:8002",
-            },
-            nginx_defaults=nginx_defaults,
+            }
         )
         self.assertEqual(deduped["nginx_server_names"], ["mail.example.com"])
 
@@ -275,15 +282,17 @@ class TestPmFilters(unittest.TestCase):
                 "origin_domain": "origin.example.com",
                 "upstream": "http://unix:/run/gcm-control/control.sock",
                 "trusted_proxies": None,
-            },
-            nginx_defaults={"nginx_trusted_proxies": []},
+            }
         )
         self.assertIsNone(built["nginx_trusted_proxies"])
 
         with self.assertRaises(TypeError):
             pf.build_nginx_vhost_vars(["not-a-mapping"])
         with self.assertRaises(TypeError):
-            pf.build_nginx_vhost_vars({}, nginx_defaults=["not-a-mapping"])
+            pf.build_nginx_vhost_vars(
+                {},
+                nginx_defaults={},  # type: ignore[call-arg]
+            )
 
 
 if __name__ == "__main__":

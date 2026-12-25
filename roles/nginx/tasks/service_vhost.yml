@@ -1,130 +1,38 @@
 ---
-- name: Build NGINX vhost variables for {{ nginx_service_vhost_name }}
-  ansible.builtin.set_fact:
-    _nginx_service_vhost: >-
-      {{
-        {
-          'vhost_name': nginx_service_vhost_name,
-          'domain': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_domain',
-            default=''
-          ),
-          'origin_domain': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_origin_domain',
-            default=''
-          ),
-          'upstream': nginx_service_upstream,
-          'certbot_enabled': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_certbot_enabled',
-            default=nginx_certbot_enabled
-          ),
-          'certbot_email': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_certbot_email',
-            default=nginx_certbot_email
-          ),
-          'certbot_webroot': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_certbot_webroot',
-            default=nginx_certbot_webroot
-          ),
-          'client_max_body_size': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_client_max_body_size',
-            default=nginx_client_max_body_size
-          ),
-          'trusted_proxies': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_trusted_proxies',
-            default=nginx_trusted_proxies
-          ),
-          'real_ip_header': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_real_ip_header',
-            default=nginx_real_ip_header
-          ),
-          'proxy_buffering': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_proxy_buffering',
-            default=nginx_service_proxy_buffering
-              | default(nginx_proxy_buffering)
-          ),
-          'proxy_request_buffering': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_proxy_request_buffering',
-            default=nginx_service_proxy_request_buffering
-              | default(nginx_proxy_request_buffering)
-          ),
-          'proxy_read_timeout': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_proxy_read_timeout',
-            default=nginx_service_proxy_read_timeout
-              | default(nginx_proxy_read_timeout)
-          ),
-          'upstream_keepalive': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_upstream_keepalive',
-            default=nginx_service_upstream_keepalive
-              | default(nginx_upstream_keepalive)
-          ),
-          'subpath': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_subpath',
-            default=nginx_service_subpath | default(nginx_subpath)
-          ),
-          'location_path': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_location_path',
-            default=nginx_service_location_path
-              | default(nginx_location_path)
-          ),
-          'allow_edge_only': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_allow_edge_only',
-            default=nginx_allow_edge_only
-          ),
-          'extra_location_config': lookup(
-            'ansible.builtin.vars',
-            nginx_service_prefix ~ '_extra_location_config',
-            default=nginx_service_extra_location_config
-              | default(nginx_extra_location_config)
-          ),
-          'restart_needed': nginx_service_restart_needed
-            | default(nginx_restart_needed),
-        } | pm_build_nginx_vhost_vars
-      }}
-  no_log: true
-
-- name: Apply NGINX vhost task for {{ nginx_service_vhost_name }}
+- name: Apply NGINX vhost task for {{ nginx_service_vhost.vhost_name }}
   ansible.builtin.include_tasks: >-
     {{ 'validate_vhost.yml'
        if (nginx_service_validate_only | default(false) | bool)
        else 'vhost.yml' }}
   vars:
-    nginx_vhost_name: "{{ _nginx_service_vhost.nginx_vhost_name }}"
-    nginx_cert_domain: "{{ _nginx_service_vhost.nginx_cert_domain }}"
-    nginx_server_names: "{{ _nginx_service_vhost.nginx_server_names }}"
-    nginx_upstream: "{{ _nginx_service_vhost.nginx_upstream }}"
-    nginx_certbot_enabled: "{{ _nginx_service_vhost.nginx_certbot_enabled }}"
-    nginx_certbot_email: "{{ _nginx_service_vhost.nginx_certbot_email }}"
-    nginx_certbot_webroot: "{{ _nginx_service_vhost.nginx_certbot_webroot }}"
-    nginx_client_max_body_size: >-
-      {{ _nginx_service_vhost.nginx_client_max_body_size }}
-    nginx_trusted_proxies: "{{ _nginx_service_vhost.nginx_trusted_proxies }}"
-    nginx_real_ip_header: "{{ _nginx_service_vhost.nginx_real_ip_header }}"
-    nginx_proxy_buffering: "{{ _nginx_service_vhost.nginx_proxy_buffering }}"
-    nginx_proxy_request_buffering: >-
-      {{ _nginx_service_vhost.nginx_proxy_request_buffering }}
-    nginx_proxy_read_timeout: >-
-      {{ _nginx_service_vhost.nginx_proxy_read_timeout }}
-    nginx_upstream_keepalive: >-
-      {{ _nginx_service_vhost.nginx_upstream_keepalive }}
-    nginx_subpath: "{{ _nginx_service_vhost.nginx_subpath }}"
-    nginx_location_path: "{{ _nginx_service_vhost.nginx_location_path }}"
-    nginx_allow_edge_only: "{{ _nginx_service_vhost.nginx_allow_edge_only }}"
-    nginx_extra_location_config: >-
-      {{ _nginx_service_vhost.nginx_extra_location_config }}
-    nginx_restart_needed: "{{ _nginx_service_vhost.nginx_restart_needed }}"
+    nginx_vhost: >-
+      {%- set _prefix = nginx_service_vhost.prefix -%}
+      {%- set _resolved = {
+        'vhost_name': nginx_service_vhost.vhost_name,
+        'domain': lookup(
+          'ansible.builtin.vars', _prefix ~ '_domain', default=''
+        ),
+        'origin_domain': lookup(
+          'ansible.builtin.vars', _prefix ~ '_origin_domain', default=''
+        ),
+        'upstream': nginx_service_vhost.upstream,
+      } -%}
+      {%- for _key in '' | pm_nginx_vhost_option_keys -%}
+      {%- set _default = (
+        nginx_service_restart_needed
+        if (_key == 'restart_needed'
+            and nginx_service_restart_needed is defined)
+        else nginx_service_vhost[_key]
+        if (_key in nginx_service_vhost)
+        else lookup('ansible.builtin.vars', 'nginx_' ~ _key)
+      ) -%}
+      {%- set _val = (
+        _default
+        if (_key == 'restart_needed')
+        else lookup(
+          'ansible.builtin.vars', _prefix ~ '_' ~ _key, default=_default
+        )
+      ) -%}
+      {%- set _ = _resolved.update({_key: _val}) -%}
+      {%- endfor -%}
+      {{ _resolved | pm_build_nginx_vhost_vars }}

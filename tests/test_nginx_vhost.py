@@ -289,10 +289,10 @@ class TestNginxVhostRole(unittest.TestCase):
                     template_tasks.append(inner)
         self.assertEqual(len(template_tasks), 2)
         for task in template_tasks:
-            self.assertEqual(
-                task.get("no_log"),
-                "{{ (nginx_subpath | length > 0) | bool }}",
-            )
+            no_log_expr = str(task.get("no_log", ""))
+            self.assertIn("nginx_subpath", no_log_expr)
+            self.assertIn("length > 0", no_log_expr)
+            self.assertIn("| bool", no_log_expr)
             template_args = task["ansible.builtin.template"]
             assert isinstance(template_args, dict)
             self.assertEqual(template_args.get("mode"), "0600")
@@ -1210,8 +1210,8 @@ class TestNginxVhostRole(unittest.TestCase):
             (i, t)
             for i, t in enumerate(vhost_tasks)
             if isinstance(t, dict)
-            and t.get("ansible.builtin.file", {}).get("path")
-            == "{{ nginx_certbot_webroot }}"
+            and "nginx_certbot_webroot"
+            in str(t.get("ansible.builtin.file", {}).get("path", ""))
         )
         self.assertGreater(webroot_idx, 0)
         self.assertLess(webroot_idx, block_idx)
@@ -1220,9 +1220,8 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertEqual(webroot_cfg["owner"], "root")
         self.assertEqual(webroot_cfg["group"], "root")
         self.assertEqual(webroot_cfg["mode"], "0755")
-        self.assertEqual(
-            webroot_task.get("when"), "nginx_certbot_enabled | bool"
-        )
+        self.assertIn("nginx_certbot_enabled", str(webroot_task.get("when")))
+        self.assertIn("| bool", str(webroot_task.get("when")))
 
         timer_task = next(
             t
@@ -1237,9 +1236,8 @@ class TestNginxVhostRole(unittest.TestCase):
             timer_cfg["state"],
             "{{ 'started' if systemd_is_booted else omit }}",
         )
-        self.assertEqual(
-            timer_task.get("when"), "nginx_certbot_enabled | bool"
-        )
+        self.assertIn("nginx_certbot_enabled", str(timer_task.get("when")))
+        self.assertIn("| bool", str(timer_task.get("when")))
 
         # Execute live Ansible play: first service has Certbot disabled,
         # second service has Certbot enabled with a custom webroot.
@@ -1334,6 +1332,29 @@ class TestNginxVhostRole(unittest.TestCase):
     def test_service_vhost_helper_defaults_overrides_and_isolation(
         self,
     ) -> None:
+        service_vhost_tasks = load_yaml(
+            NGINX_ROLE_DIR / "tasks" / "service_vhost.yml"
+        )
+        assert isinstance(service_vhost_tasks, list)
+        self.assertEqual(len(service_vhost_tasks), 1)
+        self.assertNotIn("ansible.builtin.set_fact", service_vhost_tasks[0])
+        self.assertEqual(
+            list(service_vhost_tasks[0]["vars"].keys()), ["nginx_vhost"]
+        )
+        vhost_expr = service_vhost_tasks[0]["vars"]["nginx_vhost"]
+        vhost_tmpl = str(NGINX_TEMPLATES_DIR / "vhost.conf.j2")
+        vw_vhost = {
+            "prefix": "vaultwarden",
+            "vhost_name": "vaultwarden",
+            "upstream": "http://127.0.0.1:8000",
+        }
+        gcm_vhost = {
+            "prefix": "gcm_control",
+            "vhost_name": "gcm-control",
+            "upstream": "http://unix:/run/gcm-control/control.sock",
+            "location_path": "/v1/",
+            "proxy_buffering": False,
+        }
         tasks = [
             {
                 "name": "Preflight vaultwarden with shared defaults",
@@ -1342,21 +1363,28 @@ class TestNginxVhostRole(unittest.TestCase):
                     "tasks_from": "service_vhost.yml",
                 },
                 "vars": {
-                    "nginx_service_prefix": "vaultwarden",
-                    "nginx_service_vhost_name": "vaultwarden",
-                    "nginx_service_upstream": "http://127.0.0.1:8000",
+                    "nginx_service_vhost": vw_vhost,
                     "nginx_service_validate_only": True,
                 },
             },
             {
-                "name": "Assert vaultwarden resolved vhost vars",
+                "name": "Assert stateless vaultwarden vhost rendering",
+                "vars": {
+                    "nginx_service_vhost": vw_vhost,
+                    "nginx_vhost": vhost_expr,
+                },
                 "ansible.builtin.assert": {
                     "that": [
-                        "_nginx_service_vhost.nginx_server_names "
-                        "== ['origin.example.com', 'vault.example.com']",
-                        "_nginx_service_vhost.nginx_certbot_webroot "
-                        "== '/var/lib/certbot/webroot'",
-                        "_nginx_service_vhost.nginx_subpath == '/vault'",
+                        "(hostvars[inventory_hostname].keys() "
+                        "| select('match', '^_nginx_') "
+                        "| list | length) == 0",
+                        "'server_name origin.example.com vault.example.com;' "
+                        f"in lookup('ansible.builtin.template', "
+                        f"{vhost_tmpl!r})",
+                        "'root /var/lib/certbot/webroot;' in "
+                        f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
+                        "'location ^~ /vault/ {' in "
+                        f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
                     ],
                 },
             },
@@ -1367,39 +1395,48 @@ class TestNginxVhostRole(unittest.TestCase):
                     "tasks_from": "service_vhost.yml",
                 },
                 "vars": {
-                    "nginx_service_prefix": "gcm_control",
-                    "nginx_service_vhost_name": "gcm-control",
-                    "nginx_service_upstream": (
-                        "http://unix:/run/gcm-control/control.sock"
-                    ),
-                    "nginx_service_location_path": "/v1/",
-                    "nginx_service_proxy_buffering": False,
+                    "nginx_service_vhost": gcm_vhost,
                     "nginx_service_validate_only": True,
                 },
             },
             {
                 "name": "Assert gcm-control isolated from vaultwarden",
+                "vars": {
+                    "nginx_service_vhost": gcm_vhost,
+                    "nginx_vhost": vhost_expr,
+                },
                 "ansible.builtin.assert": {
                     "that": [
-                        "_nginx_service_vhost.nginx_server_names "
-                        "== ['gcm.example.com']",
-                        "_nginx_service_vhost.nginx_subpath == ''",
-                        "_nginx_service_vhost.nginx_location_path == '/v1/'",
-                        "not (_nginx_service_vhost.nginx_proxy_buffering "
-                        "| bool)",
+                        "(hostvars[inventory_hostname].keys() "
+                        "| select('match', '^_nginx_') "
+                        "| list | length) == 0",
+                        "'server_name gcm.example.com;' in "
+                        f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
+                        "'/vault' not in "
+                        f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
+                        "'location ^~ /v1/ {' in "
+                        f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
+                        "'proxy_buffering off;' in "
+                        f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
                     ],
                 },
             },
         ]
-        base_vars: dict[str, object] = {
-            "vaultwarden_domain": "https://vault.example.com:8443/vault",
-            "vaultwarden_origin_domain": "origin.example.com",
-            "vaultwarden_subpath": "/vault",
-            "vaultwarden_certbot_enabled": False,
-            "gcm_control_domain": "https://gcm.example.com",
-            "gcm_control_origin_domain": "gcm.example.com",
-            "gcm_control_certbot_enabled": False,
-        }
+        nginx_defaults = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(nginx_defaults, dict)
+        base_vars: dict[str, object] = dict(nginx_defaults)
+        base_vars.update(
+            {
+                "_nginx_tls_ready": True,
+                "vaultwarden_domain": "https://vault.example.com:8443/vault",
+                "vaultwarden_origin_domain": "origin.example.com",
+                "vaultwarden_subpath": "/vault",
+                "vaultwarden_certbot_enabled": False,
+                "gcm_control_domain": "https://gcm.example.com",
+                "gcm_control_origin_domain": "gcm.example.com",
+                "gcm_control_certbot_enabled": False,
+            }
+        )
         cases = (
             ProbeCase("valid_sequential_services", {}, expect_pass=True),
             ProbeCase(
@@ -1418,6 +1455,58 @@ class TestNginxVhostRole(unittest.TestCase):
         run_assertion_probe_batch(
             self,
             tasks=tasks,
+            base_vars=base_vars,
+            cases=cases,
+        )
+
+    def test_vhost_skip_validation_guard(self) -> None:
+        defaults = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+        self.assertIs(defaults["nginx_skip_validation"], False)
+
+        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
+        assert isinstance(vhost_tasks, list)
+        validate_include = vhost_tasks[0]
+        self.assertEqual(
+            validate_include.get("ansible.builtin.include_tasks"),
+            "validate_vhost.yml",
+        )
+        self.assertEqual(
+            validate_include.get("when"),
+            "not (nginx_skip_validation | default(false) | bool)",
+        )
+
+        # Live Ansible probe: direct callers validate by default; setting
+        # nginx_skip_validation: true skips validate_vhost.yml.
+        probe_task = copy.deepcopy(validate_include)
+        probe_task["ansible.builtin.include_tasks"] = str(
+            NGINX_ROLE_DIR / "tasks" / "validate_vhost.yml"
+        )
+        base_vars = load_nginx_vhost_base_vars(
+            {
+                "nginx_vhost_name": "demo",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": ["origin.example.com"],
+                "nginx_upstream": "http://127.0.0.1:8000",
+                "nginx_client_max_body_size": "invalid-size",
+            }
+        )
+        cases = (
+            ProbeCase(
+                "direct_caller_validates_by_default",
+                {},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_client_max_body_size",),
+            ),
+            ProbeCase(
+                "skip_validation_guard_skips_validate_vhost",
+                {"nginx_skip_validation": True},
+                expect_pass=True,
+            ),
+        )
+        run_assertion_probe_batch(
+            self,
+            tasks=[probe_task],
             base_vars=base_vars,
             cases=cases,
         )

@@ -1,11 +1,48 @@
 # Managed by Ansible (potential-memory roles/nginx).
-{% set _upstream = nginx_upstream | pm_parse_nginx_upstream(
-     vhost_name=nginx_vhost_name,
-     keepalive=nginx_upstream_keepalive
+{% set _vhost = nginx_vhost if (nginx_vhost is defined) else {} %}
+{% set _vhost_name = _vhost['nginx_vhost_name']
+   if ('nginx_vhost_name' in _vhost) else nginx_vhost_name %}
+{% set _cert_domain = _vhost['nginx_cert_domain']
+   if ('nginx_cert_domain' in _vhost) else nginx_cert_domain %}
+{% set _server_names = _vhost['nginx_server_names']
+   if ('nginx_server_names' in _vhost) else nginx_server_names %}
+{% set _upstream_raw = _vhost['nginx_upstream']
+   if ('nginx_upstream' in _vhost) else nginx_upstream %}
+{% set _certbot_webroot = _vhost['nginx_certbot_webroot']
+   if ('nginx_certbot_webroot' in _vhost) else nginx_certbot_webroot %}
+{% set _client_max_body_size = _vhost['nginx_client_max_body_size']
+   if ('nginx_client_max_body_size' in _vhost)
+   else nginx_client_max_body_size %}
+{% set _trusted_proxies = _vhost['nginx_trusted_proxies']
+   if ('nginx_trusted_proxies' in _vhost) else nginx_trusted_proxies %}
+{% set _real_ip_header = _vhost['nginx_real_ip_header']
+   if ('nginx_real_ip_header' in _vhost) else nginx_real_ip_header %}
+{% set _proxy_buffering = _vhost['nginx_proxy_buffering']
+   if ('nginx_proxy_buffering' in _vhost) else nginx_proxy_buffering %}
+{% set _proxy_request_buffering = _vhost['nginx_proxy_request_buffering']
+   if ('nginx_proxy_request_buffering' in _vhost)
+   else nginx_proxy_request_buffering %}
+{% set _proxy_read_timeout = _vhost['nginx_proxy_read_timeout']
+   if ('nginx_proxy_read_timeout' in _vhost)
+   else (nginx_proxy_read_timeout | default('')) %}
+{% set _upstream_keepalive = _vhost['nginx_upstream_keepalive']
+   if ('nginx_upstream_keepalive' in _vhost) else nginx_upstream_keepalive %}
+{% set _subpath = _vhost['nginx_subpath']
+   if ('nginx_subpath' in _vhost) else nginx_subpath %}
+{% set _location_path = _vhost['nginx_location_path']
+   if ('nginx_location_path' in _vhost)
+   else (nginx_location_path | default('')) %}
+{% set _allow_edge_only = _vhost['nginx_allow_edge_only']
+   if ('nginx_allow_edge_only' in _vhost) else nginx_allow_edge_only %}
+{% set _extra_location_config = _vhost['nginx_extra_location_config']
+   if ('nginx_extra_location_config' in _vhost)
+   else nginx_extra_location_config %}
+{% set _upstream = _upstream_raw | pm_parse_nginx_upstream(
+     vhost_name=_vhost_name,
+     keepalive=_upstream_keepalive
    ) %}
-{% set _location_path = nginx_location_path | default('') %}
-{% if nginx_subpath | length > 0 %}
-{% set _location_match = '^~ ' ~ nginx_subpath ~ '/' %}
+{% if _subpath | length > 0 %}
+{% set _location_match = '^~ ' ~ _subpath ~ '/' %}
 {% set _proxy_pass_target = _upstream.base %}
 {% elif _location_path | length > 0 %}
 {% set _location_match = '^~ ' ~ _location_path %}
@@ -21,21 +58,21 @@
              nginx_firewall_enabled,
              nginx_firewall_allow_bunny
            )) %}
-{% set _use_bunny_realip = (nginx_allow_edge_only | bool) and _sync_bunny %}
-{% if (_nginx_tls_ready | bool) and (nginx_upstream_keepalive | int > 0) %}
+{% set _use_bunny_realip = (_allow_edge_only | bool) and _sync_bunny %}
+{% if (_nginx_tls_ready | bool) and (_upstream_keepalive | int > 0) %}
 upstream {{ _upstream.name }} {
     server {{ _upstream.server }};
-    keepalive {{ nginx_upstream_keepalive | int }};
+    keepalive {{ _upstream_keepalive | int }};
 }
 
 {% endif %}
 server {
     listen 80;
     listen [::]:80;
-    server_name {{ nginx_server_names | unique | join(' ') }};
+    server_name {{ _server_names | unique | join(' ') }};
 
     location ^~ /.well-known/acme-challenge/ {
-        root {{ nginx_certbot_webroot }};
+        root {{ _certbot_webroot }};
         default_type text/plain;
     }
 
@@ -53,40 +90,40 @@ server {
     listen 443 ssl;
     listen [::]:443 ssl;
     http2 on;
-    server_name {{ nginx_server_names | unique | join(' ') }};
+    server_name {{ _server_names | unique | join(' ') }};
 
-{% set _cert_dir = '/etc/letsencrypt/live/' ~ nginx_cert_domain %}
+{% set _cert_dir = '/etc/letsencrypt/live/' ~ _cert_domain %}
     ssl_certificate {{ _cert_dir }}/fullchain.pem;
     ssl_certificate_key {{ _cert_dir }}/privkey.pem;
 
-    client_max_body_size {{ nginx_client_max_body_size }};
-{% if nginx_allow_edge_only | bool %}
+    client_max_body_size {{ _client_max_body_size }};
+{% if _allow_edge_only | bool %}
 
     if ($nginx_edge_allowed = 0) {
         return 444;
     }
 {% endif %}
-{% if _use_bunny_realip or (nginx_trusted_proxies | length > 0) %}
+{% if _use_bunny_realip or (_trusted_proxies | length > 0) %}
 
 {% if _use_bunny_realip %}
     include /etc/nginx/bunny-realip.conf;
 {% endif %}
-{% for cidr in nginx_trusted_proxies %}
+{% for cidr in _trusted_proxies %}
     set_real_ip_from {{ cidr }};
 {% endfor %}
-    real_ip_header {{ nginx_real_ip_header }};
-{% if (nginx_real_ip_header | lower) == 'x-forwarded-for' %}
+    real_ip_header {{ _real_ip_header }};
+{% if (_real_ip_header | lower) == 'x-forwarded-for' %}
     real_ip_recursive on;
 {% endif %}
 {% endif %}
-{% if nginx_subpath | length > 0 %}
+{% if _subpath | length > 0 %}
 
     location / {
         return 444;
     }
 
-    location = {{ nginx_subpath }} {
-        return 301 https://$host{{ nginx_subpath }}/;
+    location = {{ _subpath }} {
+        return 301 https://$host{{ _subpath }}/;
     }
 {% elif _location_path | length > 0 %}
 
@@ -113,24 +150,24 @@ server {
         # resolved by ngx_http_realip_module) to prevent IP spoofing.
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
-{% if nginx_subpath | length > 0 %}
-        proxy_set_header X-Forwarded-Prefix {{ nginx_subpath }};
+{% if _subpath | length > 0 %}
+        proxy_set_header X-Forwarded-Prefix {{ _subpath }};
 {% endif %}
-{% if not (nginx_proxy_request_buffering | bool) %}
+{% if not (_proxy_request_buffering | bool) %}
         proxy_request_buffering off;
 {% endif %}
-{% if not (nginx_proxy_buffering | bool) %}
+{% if not (_proxy_buffering | bool) %}
         gzip off;
         proxy_buffering off;
 {% endif %}
-{% if nginx_proxy_read_timeout | default('') | string | length > 0 %}
-        proxy_read_timeout {{ nginx_proxy_read_timeout }};
-        proxy_send_timeout {{ nginx_proxy_read_timeout }};
-{% elif not (nginx_proxy_buffering | bool) %}
+{% if _proxy_read_timeout | string | length > 0 %}
+        proxy_read_timeout {{ _proxy_read_timeout }};
+        proxy_send_timeout {{ _proxy_read_timeout }};
+{% elif not (_proxy_buffering | bool) %}
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
 {% endif %}
-{% for line in nginx_extra_location_config %}
+{% for line in _extra_location_config %}
         {{ line }}
 {% endfor %}
     }

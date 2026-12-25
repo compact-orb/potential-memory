@@ -54,11 +54,12 @@
     name: nginx
     tasks_from: service_vhost.yml
   vars:
-    nginx_service_prefix: vaultwarden
-    nginx_service_vhost_name: vaultwarden
-    nginx_service_upstream: >-
-      http://{{ vaultwarden_rocket_address
-                | pm_bracket_ipv6_host }}:{{ vaultwarden_rocket_port }}
+    nginx_service_vhost: &vaultwarden_nginx_vhost
+      prefix: vaultwarden
+      vhost_name: vaultwarden
+      upstream: >-
+        http://{{ vaultwarden_rocket_address
+                  | pm_bracket_ipv6_host }}:{{ vaultwarden_rocket_port }}
     nginx_service_validate_only: true
 
 # Vaultwarden service configuration (secrets stay out of git)
@@ -124,11 +125,8 @@
     name: nginx
     tasks_from: service_vhost.yml
   vars:
-    nginx_service_prefix: vaultwarden
-    nginx_service_vhost_name: vaultwarden
-    nginx_service_upstream: >-
-      http://{{ vaultwarden_rocket_address
-                | pm_bracket_ipv6_host }}:{{ vaultwarden_rocket_port }}
+    nginx_service_vhost: *vaultwarden_nginx_vhost
+    nginx_skip_validation: true
 
 # Automated encrypted S3 SQLite backups
 

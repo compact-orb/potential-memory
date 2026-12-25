@@ -41,11 +41,12 @@
     name: nginx
     tasks_from: service_vhost.yml
   vars:
-    nginx_service_prefix: gcm_control
-    nginx_service_vhost_name: gcm-control
-    nginx_service_upstream: "http://unix:{{ gcm_control_socket_path }}"
-    nginx_service_location_path: /v1/
-    nginx_service_proxy_buffering: false
+    nginx_service_vhost: &gcm_control_nginx_vhost
+      prefix: gcm_control
+      vhost_name: gcm-control
+      upstream: "http://unix:{{ gcm_control_socket_path }}"
+      location_path: /v1/
+      proxy_buffering: false
     nginx_service_validate_only: true
 
 - name: Ensure /etc/gcm-control directory exists
@@ -97,13 +98,10 @@
     name: nginx
     tasks_from: service_vhost.yml
   vars:
-    nginx_service_prefix: gcm_control
-    nginx_service_vhost_name: gcm-control
-    nginx_service_upstream: "http://unix:{{ gcm_control_socket_path }}"
-    nginx_service_location_path: /v1/
-    nginx_service_proxy_buffering: false
+    nginx_service_vhost: *gcm_control_nginx_vhost
     nginx_service_restart_needed: >-
       {{ (_nginx_gcm_group | default({})).changed | default(false) }}
+    nginx_skip_validation: true
 
 - name: Schedule nginx restart for gcm-control group  # noqa: no-handler
   ansible.builtin.debug:
