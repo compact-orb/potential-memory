@@ -1,2 +1,3 @@
-# Allow sending SIGUSR2 to unconfined processes
+# Upstream profile blocks signaling unconfined peers, but Gentoo's
+# systemd-nsresourcework sends SIGUSR2 to its unconfined supervisor.
 signal send set=usr2 peer=unconfined,

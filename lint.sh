@@ -203,7 +203,7 @@ check_systemd_units() {
     allowed_re+='/usr/local/bin/update-bootloader\.sh|'
     allowed_re+='/usr/local/sbin/vaultwarden-backup\.sh|'
     allowed_re+='/usr/local/sbin/update-bunny-ips\.py|'
-    allowed_re+='/usr/bin/nft'
+    allowed_re+='/usr/sbin/nft'
     allowed_re+=') is not executable: No such file or directory$'
     while IFS= read -r line; do
         [[ -z "${line}" ]] && continue

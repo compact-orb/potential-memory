@@ -1,2 +1,3 @@
-# Allow reading Google Chrome defaults file
+# Gentoo's google-chrome wrapper sources /etc/default/google-chrome for
+# launch flags, which the upstream chrome-wrapper profile omits.
 /etc/default/google-chrome r,

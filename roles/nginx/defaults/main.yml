@@ -27,7 +27,8 @@
 #   nginx_bunny_cdn_enabled: sync Bunny CDN IPv4/IPv6 edge lists via timer
 #   nginx_firewall_enabled: restrict TCP/443 via table inet nginx_edge_filter
 #   nginx_firewall_allow_bunny: include Bunny CDN IPs in port-443 firewall
-#                               (default: true; also enables Bunny IP sync)
+#                               (default: true; enables Bunny IP sync only
+#                               when nginx_firewall_enabled is also true)
 #   nginx_firewall_extra_cidrs: extra IP/CIDR entries allowed in both nftables
 #                               port 443 and NGINX $nginx_edge_allowed
 #   nginx_allow_edge_only: per-vhost flag returning 444 unless peer IP matches

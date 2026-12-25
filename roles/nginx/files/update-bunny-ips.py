@@ -188,6 +188,8 @@ def render_nft_ruleset(
         )
     lines = [
         "# Managed by update-bunny-ips.py.",
+        # Declare the table before deleting it so `nft -f` is idempotent on
+        # first load and replaces the ruleset atomically on reload.
         "table inet nginx_edge_filter",
         "delete table inet nginx_edge_filter",
         "table inet nginx_edge_filter {",
@@ -263,6 +265,22 @@ def _restore_file(path: Path, old_content: str | None) -> None:
         path.unlink(missing_ok=True)
 
 
+def _rollback_nginx_files(
+    geo_path: Path,
+    old_geo: str | None,
+    realip_path: Path,
+    old_realip: str | None,
+) -> None:
+    for path, old_content in (
+        (geo_path, old_geo),
+        (realip_path, old_realip),
+    ):
+        try:
+            _restore_file(path, old_content)
+        except OSError:
+            pass
+
+
 def update_nginx_files(
     geo_path: Path, realip_path: Path, geo_text: str, realip_text: str
 ) -> bool:
@@ -281,14 +299,7 @@ def update_nginx_files(
         atomic_write(geo_path, geo_text)
         atomic_write(realip_path, realip_text)
     except OSError:
-        try:
-            _restore_file(geo_path, old_geo)
-        except OSError:
-            pass
-        try:
-            _restore_file(realip_path, old_realip)
-        except OSError:
-            pass
+        _rollback_nginx_files(geo_path, old_geo, realip_path, old_realip)
         raise
 
     if _nginx_is_active():
@@ -299,15 +310,26 @@ def update_nginx_files(
             check=False,
         )
         if test.returncode != 0:
-            _restore_file(geo_path, old_geo)
-            _restore_file(realip_path, old_realip)
+            _rollback_nginx_files(geo_path, old_geo, realip_path, old_realip)
             raise RuntimeError(
                 f"nginx -t failed; rolled back:\n{test.stderr}"
             )
-        subprocess.run(
-            ["systemctl", "reload", "nginx.service"],
-            check=True,
-        )
+        try:
+            reload_res = subprocess.run(
+                ["systemctl", "reload", "nginx.service"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError:
+            _rollback_nginx_files(geo_path, old_geo, realip_path, old_realip)
+            raise
+        if reload_res.returncode != 0:
+            _rollback_nginx_files(geo_path, old_geo, realip_path, old_realip)
+            raise RuntimeError(
+                "systemctl reload nginx.service failed; rolled back:\n"
+                f"{reload_res.stderr}"
+            )
     return True
 
 

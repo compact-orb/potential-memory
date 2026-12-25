@@ -1,2 +1,3 @@
-# Allow reading /etc/login.defs
+# Upstream profile omits /etc/login.defs, which systemd-user-runtime-dir
+# reads on Gentoo for UID range and user session configuration.
 @{etc_ro}/login.defs r,
