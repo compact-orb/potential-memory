@@ -391,6 +391,12 @@ class TestNginxVhostRole(unittest.TestCase):
                 expected_errors=("Invalid nginx_extra_location_config",),
             ),
             ProbeCase(
+                "bad_extra_location_config_non_string_item",
+                {"nginx_extra_location_config": ["proxy_set_header X 1;", 42]},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_extra_location_config",),
+            ),
+            ProbeCase(
                 "missing_certbot_email",
                 {"nginx_certbot_enabled": True, "nginx_certbot_email": ""},
                 expect_pass=False,

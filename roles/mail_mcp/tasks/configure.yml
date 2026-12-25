@@ -32,12 +32,7 @@
       fail_msg: >-
         Invalid mail_mcp_http_port: must be an integer between 1 and 65535.
     - name: mail_mcp_http_path
-      ok: >-
-        {{ mail_mcp_http_path is string
-           and (mail_mcp_http_path is match(
-             '^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*\Z'
-           ))
-           and ('..' not in mail_mcp_http_path.split('/')) }}
+      ok: "{{ mail_mcp_http_path is pm_subpath }}"
       fail_msg: >-
         Invalid mail_mcp_http_path: must start with '/' without '..' or a
         trailing '/'.
@@ -153,9 +148,8 @@
     nginx_server_names: >-
       {{ [mail_mcp_origin_domain, _mail_mcp_public_host] | unique }}
     nginx_upstream: >-
-      http://{{ ('[' ~ mail_mcp_auth_proxy_host ~ ']')
-                if (':' in mail_mcp_auth_proxy_host)
-                else mail_mcp_auth_proxy_host }}:{{ mail_mcp_auth_proxy_port }}
+      http://{{ mail_mcp_auth_proxy_host
+                | pm_bracket_ipv6_host }}:{{ mail_mcp_auth_proxy_port }}
     nginx_certbot_enabled: "{{ mail_mcp_certbot_enabled }}"
     nginx_certbot_email: "{{ mail_mcp_certbot_email }}"
     nginx_certbot_webroot: "{{ mail_mcp_certbot_webroot }}"

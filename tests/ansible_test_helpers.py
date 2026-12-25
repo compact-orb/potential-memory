@@ -17,8 +17,11 @@ from pathlib import Path
 import jinja2
 import yaml
 
+from filter_plugins.pm_filters import FilterModule
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEST_PLUGINS_DIR = REPO_ROOT / "test_plugins"
+FILTER_PLUGINS_DIR = REPO_ROOT / "filter_plugins"
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,7 @@ def make_jinja_env(templates_dir: Path) -> jinja2.Environment:
     env.filters["bool"] = lambda val: bool(val)
     env.filters["dictsort"] = lambda val: sorted(val.items())
     env.filters["unique"] = lambda seq: list(dict.fromkeys(seq))
+    env.filters.update(FilterModule().filters())
     return env
 
 
@@ -263,6 +267,12 @@ def run_assertion_probe_batch(
             f"{TEST_PLUGINS_DIR}:{existing_plugins}"
             if existing_plugins
             else str(TEST_PLUGINS_DIR)
+        )
+        existing_filters = env.get("ANSIBLE_FILTER_PLUGINS", "")
+        env["ANSIBLE_FILTER_PLUGINS"] = (
+            f"{FILTER_PLUGINS_DIR}:{existing_filters}"
+            if existing_filters
+            else str(FILTER_PLUGINS_DIR)
         )
 
         res = subprocess.run(

@@ -39,14 +39,7 @@
         Invalid vaultwarden_web_vault_folder: must be an absolute path
         without '..'.
     - name: vaultwarden_extra_env
-      ok: >-
-        {{ vaultwarden_extra_env is mapping
-           and ((vaultwarden_extra_env.keys() | list
-                 | select('match', '^[A-Z_][A-Z0-9_]*\Z') | list | length)
-                == (vaultwarden_extra_env | length))
-           and ((vaultwarden_extra_env.values() | list | map('string')
-                 | reject('search', '[\r\n]') | list | length)
-                == (vaultwarden_extra_env | length)) }}
+      ok: "{{ vaultwarden_extra_env is pm_env_map }}"
       fail_msg: >-
         Invalid vaultwarden_extra_env: must be a mapping with uppercase keys
         and single-line values.
@@ -61,14 +54,7 @@
         Invalid vaultwarden_rocket_port: must be an integer or digit-only
         string between 1 and 65535 (not a boolean).
     - name: vaultwarden_icon_redirect_code
-      ok: >-
-        {{ vaultwarden_icon_redirect_code is not boolean
-           and ((vaultwarden_icon_redirect_code is integer)
-                or (vaultwarden_icon_redirect_code is string
-                    and (vaultwarden_icon_redirect_code
-                         is regex('\A[0-9]+\Z'))))
-           and ((vaultwarden_icon_redirect_code | int)
-                in [301, 302, 307, 308]) }}
+      ok: "{{ vaultwarden_icon_redirect_code is pm_http_redirect_code }}"
       fail_msg: >-
         Invalid vaultwarden_icon_redirect_code: must be 301, 302, 307, or 308
         (integer or digit-only string, not a boolean).
@@ -148,9 +134,8 @@
     nginx_server_names: >-
       {{ [vaultwarden_origin_domain, _vaultwarden_public_host] | unique }}
     nginx_upstream: >-
-      http://{{ ('[' ~ vaultwarden_rocket_address ~ ']')
-                if (':' in vaultwarden_rocket_address)
-                else vaultwarden_rocket_address }}:{{ vaultwarden_rocket_port }}
+      http://{{ vaultwarden_rocket_address
+                | pm_bracket_ipv6_host }}:{{ vaultwarden_rocket_port }}
     nginx_certbot_enabled: "{{ vaultwarden_certbot_enabled }}"
     nginx_certbot_email: "{{ vaultwarden_certbot_email }}"
     nginx_certbot_webroot: "{{ vaultwarden_certbot_webroot }}"
