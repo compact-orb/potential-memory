@@ -121,6 +121,9 @@ class TestGcmControlRole(unittest.TestCase):
             vhost_vars["nginx_allow_edge_only"],
             "{{ gcm_control_allow_edge_only }}",
         )
+        self.assertIn(
+            "_nginx_gcm_group", str(vhost_vars["nginx_restart_needed"])
+        )
 
         restart_idx, restart_task = next(
             (i, t)
@@ -132,8 +135,9 @@ class TestGcmControlRole(unittest.TestCase):
         restart_when = str(restart_task.get("when", ""))
         self.assertIn("systemd_is_booted", restart_when)
         self.assertIn("_nginx_gcm_group", restart_when)
-        self.assertIn("_acme_nginx_start", restart_when)
-        self.assertIn("_acme_nginx_group_restart", restart_when)
+        self.assertIn("nginx_vhost_restarted", restart_when)
+        self.assertNotIn("_acme_nginx_start", restart_when)
+        self.assertNotIn("_acme_nginx_group_restart", restart_when)
 
         start_task = next(
             t["ansible.builtin.systemd_service"]
@@ -394,7 +398,10 @@ class TestGcmControlRole(unittest.TestCase):
             for h in nginx_handlers
             if isinstance(h, dict) and isinstance(h.get("name"), str)
         }
-        self.assertIn("Reload systemd manager", nginx_names)
+        self.assertNotIn("Reload systemd manager", nginx_names)
+        self.assertNotIn(
+            "Reload systemd manager", _collect_notifies(NGINX_ROLE_DIR)
+        )
 
 if __name__ == "__main__":
     unittest.main()

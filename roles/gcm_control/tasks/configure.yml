@@ -163,6 +163,8 @@
     nginx_allow_edge_only: "{{ gcm_control_allow_edge_only }}"
     nginx_trusted_proxies: "{{ gcm_control_trusted_proxies }}"
     nginx_real_ip_header: "{{ gcm_control_real_ip_header }}"
+    nginx_restart_needed: >-
+      {{ (_nginx_gcm_group | default({})).changed | default(false) }}
 
 - name: Schedule nginx restart for gcm-control group  # noqa: no-handler
   ansible.builtin.debug:
@@ -171,9 +173,7 @@
   when:
     - systemd_is_booted
     - (_nginx_gcm_group | default({})).changed | default(false)
-    - not (_acme_nginx_start | default({})).changed | default(false)
-    - >-
-      not (_acme_nginx_group_restart | default({})).changed | default(false)
+    - not (nginx_vhost_restarted | default(false) | bool)
   # Reload keeps old supplementary groups on the master process; restart so
   # workers inherit gcm-control group membership for UNIX socket access.
   notify: Restart nginx

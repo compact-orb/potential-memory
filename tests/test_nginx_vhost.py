@@ -3,8 +3,14 @@
 
 from __future__ import annotations
 
+import copy
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 from tests.ansible_test_helpers import (
     ProbeCase,
@@ -301,15 +307,37 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertNotIn("list object has no element", combined)
 
     def test_bootstrap_uses_guarded_nginx_actions_without_flush(self) -> None:
-        tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
+        defaults = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+        self.assertIs(defaults["nginx_restart_needed"], False)
+
+        vhost_path = NGINX_ROLE_DIR / "tasks" / "vhost.yml"
+        self.assertNotIn(
+            "_nginx_gcm_group", vhost_path.read_text(encoding="utf-8")
+        )
+        tasks = load_yaml(vhost_path)
         assert isinstance(tasks, list)
         blocks = [
-            t["block"]
-            for t in tasks
+            (i, t["block"])
+            for i, t in enumerate(tasks)
             if isinstance(t, dict) and "block" in t
         ]
         self.assertEqual(len(blocks), 1)
-        block = blocks[0]
+        block_idx, block = blocks[0]
+
+        reset_idx, reset_task = next(
+            (i, t)
+            for i, t in enumerate(tasks)
+            if isinstance(t, dict)
+            and isinstance(t.get("ansible.builtin.set_fact"), dict)
+            and "nginx_vhost_restarted" in t["ansible.builtin.set_fact"]
+        )
+        self.assertLess(reset_idx, block_idx)
+        self.assertIs(
+            reset_task["ansible.builtin.set_fact"]["nginx_vhost_restarted"],
+            False,
+        )
+        self.assertNotIn("when", reset_task)
 
         self.assertFalse(
             any(
@@ -354,7 +382,8 @@ class TestNginxVhostRole(unittest.TestCase):
         reload_when = str(reload_task.get("when", ""))
         self.assertIn("_acme_vhost_template.changed", reload_when)
         self.assertIn("not _acme_nginx_start.changed", reload_when)
-        self.assertIn("_nginx_gcm_group", reload_when)
+        self.assertIn("nginx_restart_needed", reload_when)
+        self.assertNotIn("_nginx_gcm_group", reload_when)
 
         restart_idx, restart_task = next(
             (i, t)
@@ -364,17 +393,28 @@ class TestNginxVhostRole(unittest.TestCase):
             and t.get("ansible.builtin.systemd_service", {}).get("state")
             == "restarted"
         )
-        self.assertEqual(
-            restart_task.get("register"), "_acme_nginx_group_restart"
-        )
+        self.assertEqual(restart_task.get("register"), "_acme_nginx_restart")
         restart_when = str(restart_task.get("when", ""))
-        self.assertIn("_nginx_gcm_group", restart_when)
+        self.assertIn("nginx_restart_needed", restart_when)
         self.assertIn("not _acme_nginx_start.changed", restart_when)
+        self.assertNotIn("_nginx_gcm_group", restart_when)
+
+        record_idx, record_task = next(
+            (i, t)
+            for i, t in enumerate(block)
+            if isinstance(t.get("ansible.builtin.set_fact"), dict)
+            and t["ansible.builtin.set_fact"].get("nginx_vhost_restarted")
+            is True
+        )
+        record_when = str(record_task.get("when", ""))
+        self.assertIn("_acme_nginx_start.changed", record_when)
+        self.assertIn("_acme_nginx_restart.changed", record_when)
 
         self.assertLess(tmpl_idx, validate_idx)
         self.assertLess(validate_idx, start_idx)
         self.assertLess(start_idx, reload_idx)
         self.assertLess(reload_idx, restart_idx)
+        self.assertLess(restart_idx, record_idx)
 
         base_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "base.yml")
         assert isinstance(base_tasks, list)
@@ -386,6 +426,14 @@ class TestNginxVhostRole(unittest.TestCase):
             ),
             msg="roles/nginx/tasks/base.yml must not use meta: flush_handlers",
         )
+        for task in base_tasks:
+            if not isinstance(task, dict):
+                continue
+            notify = task.get("notify")
+            if isinstance(notify, str):
+                self.assertNotEqual(notify, "Reload systemd manager")
+            elif isinstance(notify, list):
+                self.assertNotIn("Reload systemd manager", notify)
         daemon_reloads = [
             t
             for t in base_tasks
@@ -399,6 +447,255 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertIn("systemd_is_booted", str(daemon_reloads[0].get("when")))
         self.assertIn(
             "_nginx_edge_units.changed", str(daemon_reloads[0].get("when"))
+        )
+
+        nginx_handlers = load_yaml(NGINX_ROLE_DIR / "handlers" / "main.yml")
+        assert isinstance(nginx_handlers, list)
+        handler_names = {
+            h["name"]
+            for h in nginx_handlers
+            if isinstance(h, dict) and isinstance(h.get("name"), str)
+        }
+        self.assertNotIn("Reload systemd manager", handler_names)
+
+    def test_multi_role_vhost_restart_state_isolation(self) -> None:
+        self.assertIsNotNone(shutil.which("ansible-playbook"))
+        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
+        gcm_tasks = load_yaml(
+            REPO_ROOT / "roles" / "gcm_control" / "tasks" / "configure.yml"
+        )
+        defaults = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(vhost_tasks, list)
+        assert isinstance(gcm_tasks, list)
+        assert isinstance(defaults, dict)
+
+        reset_task = copy.deepcopy(
+            next(
+                t
+                for t in vhost_tasks
+                if isinstance(t, dict)
+                and isinstance(t.get("ansible.builtin.set_fact"), dict)
+                and "nginx_vhost_restarted" in t["ansible.builtin.set_fact"]
+            )
+        )
+        block = next(
+            t["block"]
+            for t in vhost_tasks
+            if isinstance(t, dict) and "block" in t
+        )
+        reload_when = copy.deepcopy(
+            next(
+                t["when"]
+                for t in block
+                if t.get("ansible.builtin.systemd_service", {}).get("state")
+                == "reloaded"
+            )
+        )
+        restart_when = copy.deepcopy(
+            next(
+                t["when"]
+                for t in block
+                if t.get("ansible.builtin.systemd_service", {}).get("state")
+                == "restarted"
+            )
+        )
+        record_task = copy.deepcopy(
+            next(
+                t
+                for t in block
+                if isinstance(t.get("ansible.builtin.set_fact"), dict)
+                and t["ansible.builtin.set_fact"].get("nginx_vhost_restarted")
+                is True
+            )
+        )
+        gcm_schedule_when = copy.deepcopy(
+            next(
+                t["when"]
+                for t in gcm_tasks
+                if isinstance(t, dict) and t.get("notify") == "Restart nginx"
+            )
+        )
+
+        play_tasks: list[dict[str, object]] = [
+            # 1. Vaultwarden ACME bootstrap starts NGINX.
+            copy.deepcopy(reset_task),
+            {
+                "name": "Simulate vaultwarden ACME start",
+                "ansible.builtin.set_fact": {
+                    "_acme_nginx_start": {"changed": True},
+                    "_acme_nginx_restart": {"changed": False},
+                },
+            },
+            copy.deepcopy(record_task),
+            {
+                "name": "Assert vaultwarden recorded restart",
+                "ansible.builtin.assert": {
+                    "that": ["nginx_vhost_restarted | bool"],
+                },
+            },
+            # 2. gcm_control skips ACME block; reset prevents stale skip.
+            {
+                "name": "Simulate gcm_control group addition",
+                "ansible.builtin.set_fact": {
+                    "_nginx_gcm_group": {"changed": True},
+                },
+            },
+            copy.deepcopy(reset_task),
+            {
+                "name": "Assert reset cleared prior role restart flag",
+                "ansible.builtin.assert": {
+                    "that": ["not (nginx_vhost_restarted | bool)"],
+                },
+            },
+            {
+                "name": "Simulate gcm_control fallback restart check",
+                "ansible.builtin.set_fact": {
+                    "_gcm_fallback_scheduled": True,
+                },
+                "when": copy.deepcopy(gcm_schedule_when),
+            },
+            {
+                "name": "Assert gcm_control still schedules Restart nginx",
+                "ansible.builtin.assert": {
+                    "that": [
+                        "_gcm_fallback_scheduled | default(false) | bool"
+                    ],
+                },
+            },
+            # 3. gcm_control runs ACME block with nginx_restart_needed: true.
+            copy.deepcopy(reset_task),
+            {
+                "name": "Simulate gcm_control ACME state",
+                "ansible.builtin.set_fact": {
+                    "_acme_vhost_template": {"changed": True},
+                    "_acme_nginx_start": {"changed": False},
+                    "_acme_nginx_restart": {"changed": True},
+                    "_gcm_acme_reloaded": False,
+                    "_gcm_acme_restarted": False,
+                    "_gcm_dup_scheduled": False,
+                },
+            },
+            {
+                "name": "Check gcm_control ACME reload skipped",
+                "ansible.builtin.set_fact": {"_gcm_acme_reloaded": True},
+                "vars": {"nginx_restart_needed": True},
+                "when": copy.deepcopy(reload_when),
+            },
+            {
+                "name": "Check gcm_control ACME restart runs",
+                "ansible.builtin.set_fact": {"_gcm_acme_restarted": True},
+                "vars": {"nginx_restart_needed": True},
+                "when": copy.deepcopy(restart_when),
+            },
+            copy.deepcopy(record_task),
+            {
+                "name": "Check gcm_control skips duplicate handler restart",
+                "ansible.builtin.set_fact": {"_gcm_dup_scheduled": True},
+                "when": copy.deepcopy(gcm_schedule_when),
+            },
+            {
+                "name": "Assert gcm_control ACME restarted without duplicate",
+                "ansible.builtin.assert": {
+                    "that": [
+                        "not (_gcm_acme_reloaded | bool)",
+                        "_gcm_acme_restarted | bool",
+                        "nginx_vhost_restarted | bool",
+                        "not (_gcm_dup_scheduled | bool)",
+                    ],
+                },
+            },
+            # 4. mail_mcp runs with default nginx_restart_needed: false despite
+            #    host-scoped _nginx_gcm_group.changed still being true.
+            copy.deepcopy(reset_task),
+            {
+                "name": "Initialize mail_mcp ACME check facts",
+                "ansible.builtin.set_fact": {
+                    "_mail_acme_reloaded": False,
+                    "_mail_acme_restarted": False,
+                },
+            },
+            {
+                "name": "Check mail_mcp ACME reload runs",
+                "ansible.builtin.set_fact": {"_mail_acme_reloaded": True},
+                "when": copy.deepcopy(reload_when),
+            },
+            {
+                "name": "Check mail_mcp ACME restart skipped",
+                "ansible.builtin.set_fact": {"_mail_acme_restarted": True},
+                "when": copy.deepcopy(restart_when),
+            },
+            {
+                "name": "Assert mail_mcp ignores leaked _nginx_gcm_group",
+                "ansible.builtin.assert": {
+                    "that": [
+                        "_mail_acme_reloaded | bool",
+                        "not (_mail_acme_restarted | bool)",
+                        "not (nginx_vhost_restarted | bool)",
+                    ],
+                },
+            },
+            # 5. systemd_is_booted: false leaves restart flag false.
+            copy.deepcopy(reset_task),
+            {
+                "name": "Simulate non-booted host skipped actions",
+                "ansible.builtin.set_fact": {
+                    "systemd_is_booted": False,
+                    "_acme_nginx_start": {"changed": False},
+                    "_acme_nginx_restart": {"changed": False},
+                    "_non_booted_scheduled": False,
+                },
+            },
+            copy.deepcopy(record_task),
+            {
+                "name": "Check gcm_control skips restart when not booted",
+                "ansible.builtin.set_fact": {"_non_booted_scheduled": True},
+                "when": copy.deepcopy(gcm_schedule_when),
+            },
+            {
+                "name": "Assert non-booted state stays false",
+                "ansible.builtin.assert": {
+                    "that": [
+                        "not (nginx_vhost_restarted | bool)",
+                        "not (_non_booted_scheduled | bool)",
+                    ],
+                },
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            pb = Path(tmp_str) / "state_isolation.yml"
+            pb.write_text(
+                yaml.safe_dump(
+                    [
+                        {
+                            "name": "Verify multi-role vhost state isolation",
+                            "hosts": "localhost",
+                            "connection": "local",
+                            "gather_facts": False,
+                            "vars": {
+                                "systemd_is_booted": True,
+                                "nginx_restart_needed": defaults[
+                                    "nginx_restart_needed"
+                                ],
+                            },
+                            "tasks": play_tasks,
+                        }
+                    ],
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                ["ansible-playbook", "--inventory=localhost,", str(pb)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        self.assertEqual(
+            res.returncode,
+            0,
+            msg=f"stdout={res.stdout}\nstderr={res.stderr}",
         )
 
     def test_no_conditional_flush_handlers_in_roles(self) -> None:

@@ -33,6 +33,11 @@
 #                               port 443 and NGINX $nginx_edge_allowed
 #   nginx_allow_edge_only: per-vhost flag returning 444 unless peer IP matches
 #                          $nginx_edge_allowed (Bunny CDN + extra CIDRs)
+#
+# Optional ACME bootstrap restart control:
+#   nginx_restart_needed: explicit, invocation-scoped input requesting a full
+#                         NGINX restart instead of reload during ACME bootstrap
+#                         (e.g., to pick up newly added supplementary groups)
 nginx_certbot_enabled: true
 nginx_certbot_webroot: /var/lib/certbot/webroot
 nginx_client_max_body_size: 10M
@@ -50,3 +55,4 @@ nginx_firewall_allow_bunny: true
 nginx_firewall_extra_cidrs: []
 nginx_allow_edge_only: false
 nginx_extra_location_config: []
+nginx_restart_needed: false
