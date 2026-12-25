@@ -45,3 +45,5 @@
     - ntsync
     - sunshine
     - vaultwarden
+    - gcm_control
+    - mail_mcp

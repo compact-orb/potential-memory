@@ -1,0 +1,21 @@
+---
+- name: Reload systemd manager
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: systemd_is_booted
+
+- name: Restart mail-mcp
+  ansible.builtin.systemd_service:
+    name: mail-mcp.service
+    state: restarted
+  when:
+    - systemd_is_booted
+    - _mail_mcp_config_ready | default(false) | bool
+
+- name: Restart mcp-auth-proxy
+  ansible.builtin.systemd_service:
+    name: mcp-auth-proxy.service
+    state: restarted
+  when:
+    - systemd_is_booted
+    - _mcp_auth_proxy_secrets_ready | default(false) | bool

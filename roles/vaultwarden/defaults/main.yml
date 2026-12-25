@@ -9,6 +9,7 @@ vaultwarden_rocket_address: "127.0.0.1"
 vaultwarden_rocket_port: 8000
 vaultwarden_web_vault_enabled: true
 vaultwarden_web_vault_folder: /usr/share/webapps/vaultwarden-web
+vaultwarden_websocket_enabled: false
 vaultwarden_signups_allowed: false
 vaultwarden_invitations_allowed: false
 vaultwarden_icon_redirect_code: 302

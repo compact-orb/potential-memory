@@ -130,6 +130,7 @@ class TestVaultwardenRole(unittest.TestCase):
             "WEB_VAULT_FOLDER=/usr/share/webapps/vaultwarden-web",
             rendered,
         )
+        self.assertIn("ENABLE_WEBSOCKET=false", rendered)
         self.assertIn("SIGNUPS_ALLOWED=false", rendered)
         self.assertIn("INVITATIONS_ALLOWED=false", rendered)
         self.assertIn("PUSH_ENABLED=false", rendered)
@@ -142,12 +143,14 @@ class TestVaultwardenRole(unittest.TestCase):
         self.assertLess(org_pos, smtp_pos)
 
         ctx["vaultwarden_web_vault_enabled"] = False
+        ctx["vaultwarden_websocket_enabled"] = True
         disabled = env.get_template("vaultwarden.conf.j2").render(ctx)
         self.assertIn("WEB_VAULT_ENABLED=false", disabled)
         self.assertIn(
             "WEB_VAULT_FOLDER=/usr/share/webapps/vaultwarden-web",
             disabled,
         )
+        self.assertIn("ENABLE_WEBSOCKET=true", disabled)
 
     def test_vaultwarden_web_vault_folder_assertions(self) -> None:
         cfg_tasks = yaml.safe_load(

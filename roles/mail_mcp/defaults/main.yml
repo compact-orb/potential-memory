@@ -1,0 +1,21 @@
+---
+mail_mcp_enabled: false
+mail_mcp_domain: ""
+mail_mcp_origin_domain: ""
+mail_mcp_certbot_enabled: true
+mail_mcp_certbot_email: ""
+mail_mcp_certbot_webroot: /var/lib/certbot/webroot
+mail_mcp_allow_edge_only: false
+mail_mcp_trusted_proxies: []
+mail_mcp_real_ip_header: X-Forwarded-For
+mail_mcp_client_max_body_size: 25M
+mail_mcp_http_host: "127.0.0.1"
+mail_mcp_http_port: 8001
+mail_mcp_http_path: /mcp
+mail_mcp_update_check: false
+mail_mcp_auth_proxy_host: "127.0.0.1"
+mail_mcp_auth_proxy_port: 8002
+mail_mcp_auth_proxy_data_path: /var/lib/mcp-auth-proxy
+mail_mcp_auth_proxy_refresh_grace_period: 60s
+mail_mcp_auth_proxy_trusted_proxies:
+  - "127.0.0.1/32"

@@ -3,7 +3,8 @@
 Local Ansible playbook (`local.yml`) for configuring Gentoo Linux hosts with
 verified `ansible-pull`, bootloader updates, NetworkManager, Portage
 repositories, host hardening, AppArmor, zram, logind, ntsync, Sunshine, and
-opt-in Vaultwarden (with shared NGINX/Certbot helpers and encrypted S3 backups).
+opt-in Vaultwarden, `gcm-control`, and `mail-mcp` (with shared NGINX/Certbot
+helpers and encrypted Vaultwarden S3 backups).
 
 > **Security Warning:** `roles/security/defaults/main.yml` hardcodes a personal
 > SSH public key in `sudo_ssh_authorized_keys`. The `security` role writes this
@@ -90,11 +91,12 @@ Ensure the target Gentoo host satisfies these prerequisites before running
     (`net-misc/openssh`)**: `roles/network/tasks/main.yml` enables
     `NetworkManager-wait-online.service` and enables/starts
     `NetworkManager.service` and `sshd.service`.
-11. **Vaultwarden, NGINX, Certbot, and backup tools (only when
-    `vaultwarden_enabled: true`)**: `app-admin/vaultwarden`,
+11. **Vaultwarden, `gcm-control`, `mail-mcp`, NGINX, and Certbot (opt-in)**:
     `www-servers/nginx`, `app-crypt/certbot` (`certbot.timer`),
-    `net-firewall/nftables` (when `nginx_firewall_enabled: true`), `sqlite3`,
-    `tar`, `gpg`/`gpgconf`, and `net-misc/rclone`.
+    `net-firewall/nftables` (when `nginx_firewall_enabled: true`), plus
+    `app-admin/vaultwarden` (+ `sqlite3`, `tar`, `gpg`/`gpgconf`,
+    `net-misc/rclone`), `net-vpn/glowing-computing-machine`, or
+    `net-mail/mail-mcp` + `net-proxy/mcp-auth-proxy` for each enabled role.
 
 ## Usage
 
@@ -175,7 +177,7 @@ sudo ansible-playbook local.yml --check --diff \
 
 ## Roles
 
-`local.yml` applies eleven roles in the following order:
+`local.yml` applies thirteen roles in the following order:
 
 1. **`ansible_pull`**: Installs `/etc/ansible/repo.asc`,
    `/etc/ansible/github.asc`, `/usr/local/bin/ansible-pull-check.sh`, and
@@ -241,10 +243,23 @@ sudo ansible-playbook local.yml --check --diff \
     installs daily encrypted SQLite-to-S3 backups via
     `vaultwarden-backup.timer` (configured via `/etc/vaultwarden/backup.env`,
     `root:root`, `0600`).
+12. **`gcm_control`**: Opt-in (`gcm_control_enabled: false` by default).
+    Renders non-secret `/etc/gcm-control/config.env` (`root:root`, `0600`),
+    adds `nginx` to the `gcm-control` group (`Restart nginx`), proxies `/v1/`
+    over `http://unix:/run/gcm-control/control.sock` with SSE buffering disabled
+    and `64k` body limit, and starts `gcm-control.service` only when both
+    host-managed `/etc/gcm-control/{bootstrap,control}.secret` exist.
+13. **`mail_mcp`**: Opt-in (`mail_mcp_enabled: false` by default). Renders
+    non-secret `/etc/mail-mcp/mail-mcp.env` (`127.0.0.1:8001/mcp`) and
+    `/etc/mcp-auth-proxy/mcp-auth-proxy.env` (`127.0.0.1:8002` targeting
+    `http://127.0.0.1:8001` without `/mcp`), proxies NGINX only to
+    `127.0.0.1:8002` with SSE buffering disabled and `25M` body limit, and
+    starts each unit only when its host-managed secret file exists
+    (`/etc/mail-mcp/config.toml` or `/etc/mcp-auth-proxy/secrets.env`).
 
 ### Shared `nginx` Helper Role
 
-Services such as `vaultwarden` and future additions like `mail-mcp` share
+Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
 `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
 
 - `tasks_from: base.yml` installs `/etc/nginx/nginx.conf` (with catch-all
@@ -266,10 +281,14 @@ Services such as `vaultwarden` and future additions like `mail-mcp` share
   `nginx_proxy_request_buffering` (default `true`; set `false` for
   large/streaming uploads), `nginx_proxy_read_timeout`,
   `nginx_client_max_body_size`, `nginx_trusted_proxies`,
-  `nginx_real_ip_header`, `nginx_upstream_keepalive`, `nginx_subpath`
-  (optional end-to-end subpath like `"/vault"`, no trailing slash; drops
-  non-matching HTTPS requests with `444`, enables `no_log` on vhost template
-  tasks, and requires `nginx_upstream` to have no path or trailing slash),
+  `nginx_real_ip_header`, `nginx_upstream_keepalive` (supports both
+  `http(s)://` TCP and `http://unix:/abs/path.sock` upstreams),
+  `nginx_subpath` (optional end-to-end subpath like `"/vault"`, no trailing
+  slash; drops non-matching HTTPS requests with `444`, enables `no_log` on vhost
+  template tasks, and requires `nginx_upstream` to have no path or trailing
+  slash), `nginx_location_path` (optional prefix like `"/v1/"` starting and
+  ending with `/`; returns `404` on `/`; mutually exclusive with
+  `nginx_subpath`),
   `nginx_bunny_cdn_enabled` (auto-syncs Bunny CDN IPv4/IPv6 edge lists every
   6 hours), `nginx_firewall_enabled` (manages `table inet nginx_edge_filter`
   restricting TCP/443 before TLS), `nginx_firewall_allow_bunny` (default
@@ -331,6 +350,8 @@ vaultwarden_real_ip_header: "X-Forwarded-For"
   `app-admin/vaultwarden[web]` package). Set
   `vaultwarden_web_vault_enabled: false` in `/etc/ansible/local-vars.yml` if
   you serve the Web Vault separately (e.g. Bunny Storage behind Bunny CDN).
+- **WebSockets (`ENABLE_WEBSOCKET`):** `vaultwarden_websocket_enabled` defaults
+  to `false`. Set it to `true` in `/etc/ansible/local-vars.yml` if needed.
 - **Operator-managed secret files (`root:root`, `0600`):**
   - `/etc/vaultwarden/secrets.env`: Vaultwarden secrets (for example
     `ADMIN_TOKEN=...`, `PUSH_INSTALLATION_ID=...`, `PUSH_INSTALLATION_KEY=...`).
@@ -370,6 +391,54 @@ sudo rm -f /var/lib/vaultwarden/db.sqlite3-wal \
 sudo chown -R vaultwarden:vaultwarden /var/lib/vaultwarden
 sudo systemctl start vaultwarden.service vaultwarden-backup.timer
 ```
+
+### Opt-in `gcm-control` Configuration (No Secrets in Git)
+
+Add non-secret settings to `/etc/ansible/local-vars.yml`:
+
+```yaml
+gcm_control_enabled: true
+gcm_control_domain: "https://gcm.example.com"
+gcm_control_origin_domain: "gcm-origin.example.com"
+gcm_control_certbot_email: "admin@example.com"
+# Optional: restrict HTTPS to Bunny CDN + nginx_firewall_extra_cidrs
+gcm_control_allow_edge_only: false
+```
+
+`gcm_dns_domain` defaults to `gcm.internal`, `gcm_p2p_port` to `0`, and
+`gcm_dns_upstreams` to the four Cloudflare Gateway DoT endpoints. Place
+host-managed `/etc/gcm-control/bootstrap.secret` and
+`/etc/gcm-control/control.secret` (`root:root`, `0600`) on the host; Ansible
+never writes them and only starts `gcm-control.service` once both exist.
+
+### Opt-in `mail-mcp` + `mcp-auth-proxy` Configuration (No Secrets in Git)
+
+Add non-secret settings to `/etc/ansible/local-vars.yml`:
+
+```yaml
+mail_mcp_enabled: true
+mail_mcp_domain: "https://mail.example.com"
+mail_mcp_origin_domain: "mail-origin.example.com"
+mail_mcp_certbot_email: "admin@example.com"
+# Optional: restrict HTTPS to Bunny CDN + nginx_firewall_extra_cidrs
+mail_mcp_allow_edge_only: false
+```
+
+`mail_mcp_domain` must be an `https://` origin URL without a path (required by
+`mcp-auth-proxy` `EXTERNAL_URL`). NGINX proxies only to `mcp-auth-proxy`
+(`127.0.0.1:8002`), never directly to `mail-mcp` (`127.0.0.1:8001/mcp`).
+`MCP_AUTH_PROXY_TARGET` omits `/mcp` because `mcp-auth-proxy` `v2.11.5` joins
+request paths onto the target URL. `mail_mcp_auth_proxy_trusted_proxies`
+defaults to `["127.0.0.1/32"]` (CIDR notation is required).
+
+Host-managed files (`root:root`, `0600`, never written by Ansible):
+
+- `/etc/mail-mcp/config.toml`: Loaded via `LoadCredential=` by
+  `mail-mcp.service` (`--config %d/config.toml`). The unit skips starting via
+  `ConditionPathExists` and Ansible checks existence before starting it.
+- `/etc/mcp-auth-proxy/secrets.env`: Must contain `PASSWORD_HASH=<bcrypt>`
+  (loaded via `EnvironmentFile=`, never on argv). Ansible starts
+  `mcp-auth-proxy.service` only when this file exists.
 
 ## Validation
 

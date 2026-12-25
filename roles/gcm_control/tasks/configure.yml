@@ -1,0 +1,157 @@
+---
+- name: Validate gcm-control configuration variables
+  ansible.builtin.assert:
+    that:
+      - item.ok | bool
+    fail_msg: "{{ item.fail_msg }}"
+  loop:
+    - name: gcm_control_domain
+      ok: >-
+        {{ gcm_control_domain is string
+           and (gcm_control_domain is match('^https://[^\s]+\Z'))
+           and ((gcm_control_domain | ansible.builtin.urlsplit('hostname'))
+                is string)
+           and ((gcm_control_domain | ansible.builtin.urlsplit('hostname'))
+                is match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z')) }}
+      fail_msg: >-
+        Invalid gcm_control_domain: must be an https:// URL with a valid
+        hostname.
+    - name: gcm_control_origin_domain
+      ok: >-
+        {{ gcm_control_origin_domain is string
+           and (gcm_control_origin_domain is match(
+             '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z'
+           )) }}
+      fail_msg: >-
+        Invalid gcm_control_origin_domain: must be a valid hostname.
+    - name: gcm_control_certbot_email
+      ok: >-
+        {{ (not (gcm_control_certbot_enabled | bool))
+           or ((gcm_control_certbot_email is string)
+               and (gcm_control_certbot_email | length > 0)
+               and (gcm_control_certbot_email is match('^[^-\s][^\s]*\Z'))) }}
+      fail_msg: >-
+        Invalid gcm_control_certbot_email: required when Certbot is enabled.
+    - name: gcm_control_socket_path
+      ok: >-
+        {{ gcm_control_socket_path is string
+           and (gcm_control_socket_path is match('^/[A-Za-z0-9._/-]+\Z'))
+           and ('..' not in gcm_control_socket_path.split('/'))
+           and (not gcm_control_socket_path.endswith('/')) }}
+      fail_msg: >-
+        Invalid gcm_control_socket_path: must be an absolute socket path
+        without '..' or a trailing '/'.
+    - name: gcm_dns_domain
+      ok: >-
+        {{ gcm_dns_domain is string
+           and (gcm_dns_domain is match(
+             '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z'
+           )) }}
+      fail_msg: >-
+        Invalid gcm_dns_domain: must be a valid domain name.
+    - name: gcm_dns_upstreams
+      ok: >-
+        {{ gcm_dns_upstreams is sequence
+           and gcm_dns_upstreams is not string
+           and (gcm_dns_upstreams | length > 0)
+           and (gcm_dns_upstreams
+                | select('string')
+                | reject('search', '[\r\n,]')
+                | list | length == (gcm_dns_upstreams | length)) }}
+      fail_msg: >-
+        Invalid gcm_dns_upstreams: must be a non-empty list of single-line
+        upstream strings without commas.
+    - name: gcm_p2p_port
+      ok: >-
+        {{ gcm_p2p_port | string is match('^[0-9]+\Z')
+           and (gcm_p2p_port | int >= 0)
+           and (gcm_p2p_port | int <= 65535) }}
+      fail_msg: >-
+        Invalid gcm_p2p_port: must be an integer between 0 and 65535.
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Ensure /etc/gcm-control directory exists
+  ansible.builtin.file:
+    path: /etc/gcm-control
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Stat host-managed gcm-control secret files
+  ansible.builtin.stat:
+    path: "/etc/gcm-control/{{ item }}"
+  loop:
+    - bootstrap.secret
+    - control.secret
+  register: _gcm_secret_stats
+  check_mode: false
+
+- name: Set gcm-control secret readiness fact
+  ansible.builtin.set_fact:
+    _gcm_secrets_ready: >-
+      {{ (_gcm_secret_stats.results
+          | selectattr('stat.exists') | list | length) == 2 }}
+
+- name: Render /etc/gcm-control/config.env
+  ansible.builtin.template:
+    src: config.env.j2
+    dest: /etc/gcm-control/config.env
+    owner: root
+    group: root
+    mode: '0600'
+  notify: Restart gcm-control
+
+- name: Derive public hostname from gcm_control_domain
+  ansible.builtin.set_fact:
+    _gcm_control_public_host: >-
+      {{ gcm_control_domain | ansible.builtin.urlsplit('hostname') }}
+
+- name: Configure shared NGINX and Certbot base
+  ansible.builtin.include_role:
+    name: nginx
+    tasks_from: base.yml
+  vars:
+    nginx_certbot_enabled: "{{ gcm_control_certbot_enabled }}"
+    nginx_certbot_webroot: "{{ gcm_control_certbot_webroot }}"
+
+- name: Grant nginx access to gcm-control UNIX socket group
+  ansible.builtin.user:
+    name: nginx
+    groups: gcm-control
+    append: true
+  notify: Restart nginx
+
+- name: Configure gcm-control NGINX virtual host
+  ansible.builtin.include_role:
+    name: nginx
+    tasks_from: vhost.yml
+  vars:
+    nginx_vhost_name: gcm-control
+    nginx_cert_domain: "{{ gcm_control_origin_domain }}"
+    nginx_server_names: >-
+      {{ [gcm_control_origin_domain, _gcm_control_public_host] | unique }}
+    nginx_upstream: "http://unix:{{ gcm_control_socket_path }}"
+    nginx_location_path: /v1/
+    nginx_certbot_enabled: "{{ gcm_control_certbot_enabled }}"
+    nginx_certbot_email: "{{ gcm_control_certbot_email }}"
+    nginx_certbot_webroot: "{{ gcm_control_certbot_webroot }}"
+    nginx_client_max_body_size: "{{ gcm_control_client_max_body_size }}"
+    nginx_proxy_buffering: false
+    nginx_allow_edge_only: "{{ gcm_control_allow_edge_only }}"
+    nginx_trusted_proxies: "{{ gcm_control_trusted_proxies }}"
+    nginx_real_ip_header: "{{ gcm_control_real_ip_header }}"
+
+- name: Flush handlers before starting gcm-control.service
+  ansible.builtin.meta: flush_handlers
+  when: systemd_is_booted
+
+- name: Enable and start gcm-control.service when secrets exist
+  ansible.builtin.systemd_service:
+    name: gcm-control.service
+    enabled: true
+    state: >-
+      {{ 'started'
+         if (systemd_is_booted and (_gcm_secrets_ready | bool))
+         else omit }}

@@ -84,12 +84,18 @@
     - name: nginx_upstream
       ok: >-
         {{ nginx_upstream is string
-           and (nginx_upstream is match(
-             '^https?://[A-Za-z0-9\[\]][A-Za-z0-9._:/\[\]-]*\Z'
-           )) }}
+           and (
+             ((nginx_upstream is match('^http://unix:/[A-Za-z0-9._/-]+\Z'))
+              and ('..' not in nginx_upstream.split('unix:', 1)[1].split('/'))
+              and (not nginx_upstream.endswith('/')))
+             or ((not nginx_upstream.startswith('http://unix:'))
+                 and (nginx_upstream is match(
+                   '^https?://[A-Za-z0-9\[\]][A-Za-z0-9._:/\[\]-]*\Z'
+                 )))
+           ) }}
       fail_msg: >-
-        Invalid nginx_upstream: must be an http:// or https:// URL without
-        whitespace or invalid characters.
+        Invalid nginx_upstream: must be an http://, https://, or
+        http://unix:/abs/path.sock URL without '..' or invalid characters.
     - name: nginx_upstream_keepalive
       ok: >-
         {{ nginx_upstream_keepalive | string is match('^[0-9]+\Z') }}
@@ -120,6 +126,24 @@
       fail_msg: >-
         Invalid nginx_upstream with nginx_subpath: nginx_upstream must not
         include a path or trailing slash when nginx_subpath is set.
+    - name: nginx_location_path
+      ok: >-
+        {{ (nginx_location_path | default('')) is string
+           and (((nginx_location_path | default('')) | length == 0)
+                or (((nginx_location_path | default('')) is match(
+                  '^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*/\Z'
+                ))
+                    and ('..' not in
+                         (nginx_location_path | default('')).split('/')))) }}
+      fail_msg: >-
+        Invalid nginx_location_path: must be empty or a path starting and
+        ending with '/' without '..' or empty segments.
+    - name: nginx_location_subpath_exclusive
+      ok: >-
+        {{ ((nginx_location_path | default('')) | length == 0)
+           or ((nginx_subpath | default('')) | length == 0) }}
+      fail_msg: >-
+        nginx_location_path and nginx_subpath are mutually exclusive.
     - name: nginx_certbot_email
       ok: >-
         {{ (not (nginx_certbot_enabled | bool))

@@ -1,0 +1,4 @@
+---
+- name: Configure gcm-control service and NGINX proxy
+  ansible.builtin.include_tasks: configure.yml
+  when: gcm_control_enabled | bool

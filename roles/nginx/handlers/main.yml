@@ -29,3 +29,29 @@
   when:
     - systemd_is_booted
     - (_nginx_active_check.rc | default(1)) == 0
+
+- name: Check nginx active for restart  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    cmd: systemctl is-active --quiet nginx.service
+  register: _nginx_restart_active_check
+  changed_when: false
+  failed_when: false
+  listen: Restart nginx
+  when: systemd_is_booted
+
+- name: Validate NGINX configuration before restart
+  ansible.builtin.command:
+    cmd: nginx -t
+  changed_when: false
+  listen: Restart nginx
+  when:
+    - systemd_is_booted
+    - (_nginx_restart_active_check.rc | default(1)) == 0
+
+- name: Restart nginx
+  ansible.builtin.systemd_service:
+    name: nginx.service
+    state: restarted
+  when:
+    - systemd_is_booted
+    - (_nginx_restart_active_check.rc | default(1)) == 0

@@ -1,0 +1,4 @@
+---
+- name: Configure mail-mcp, mcp-auth-proxy, and NGINX proxy
+  ansible.builtin.include_tasks: configure.yml
+  when: mail_mcp_enabled | bool

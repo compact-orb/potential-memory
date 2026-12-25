@@ -9,13 +9,19 @@
 #   nginx_cert_domain: unproxied hostname issued via Certbot HTTP-01 webroot
 #   nginx_server_names: list of hostnames (include both origin and public CDN
 #                       Host header when they differ)
-#   nginx_upstream: backend URL, e.g. http://127.0.0.1:8000
+#   nginx_upstream: backend URL, e.g. http://127.0.0.1:8000 or
+#                   http://unix:/run/service/control.sock
 #   nginx_certbot_email: required when nginx_certbot_enabled is true
 #
-# Optional subpath (end-to-end only):
+# Optional subpath (end-to-end only, mutually exclusive with
+# nginx_location_path):
 #   nginx_subpath: path like "/vault" (no trailing slash). When set, HTTPS
 #                  requests outside it return 444, template tasks use no_log,
 #                  and nginx_upstream must have no path or trailing slash.
+#
+# Optional prefix location (mutually exclusive with nginx_subpath):
+#   nginx_location_path: path like "/v1/" (starts and ends with '/'). When set,
+#                        location / returns 404 and only that prefix is proxied.
 #
 # Optional Bunny CDN allowlist & nftables port-443 edge firewall:
 #   nginx_bunny_cdn_enabled: sync Bunny CDN IPv4/IPv6 edge lists via timer
@@ -36,6 +42,7 @@ nginx_proxy_request_buffering: true
 nginx_proxy_read_timeout: ""
 nginx_upstream_keepalive: 16
 nginx_subpath: ""
+nginx_location_path: ""
 nginx_bunny_cdn_enabled: false
 nginx_firewall_enabled: false
 nginx_firewall_allow_bunny: true
