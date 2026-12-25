@@ -45,11 +45,7 @@
         Invalid mail_mcp_auth_proxy_data_path: must be an absolute path
         without '..' or a trailing '/'.
     - name: mail_mcp_auth_proxy_refresh_grace_period
-      ok: >-
-        {{ mail_mcp_auth_proxy_refresh_grace_period is string
-           and (mail_mcp_auth_proxy_refresh_grace_period is match(
-             '^(0|([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+)\Z'
-           )) }}
+      ok: "{{ mail_mcp_auth_proxy_refresh_grace_period is pm_go_duration }}"
       fail_msg: >-
         Invalid mail_mcp_auth_proxy_refresh_grace_period: must be '0' or a
         non-negative Go duration (e.g. '60s', '2m').

@@ -693,6 +693,37 @@ class TestVaultwardenRole(unittest.TestCase):
                 expect_pass=True,
             ),
             ProbeCase(
+                "valid_subpath_with_query_and_fragment",
+                {
+                    "vaultwarden_domain": (
+                        "https://vault.example.com/secret/?foo=bar#frag"
+                    ),
+                    "vaultwarden_subpath": "/secret",
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_subpath_with_query_only",
+                {
+                    "vaultwarden_domain": (
+                        "https://vault.example.com/secret?foo=bar"
+                    ),
+                    "vaultwarden_subpath": "/secret",
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "mismatched_subpath_with_query_rejected",
+                {
+                    "vaultwarden_domain": (
+                        "https://vault.example.com/other?foo=bar#frag"
+                    ),
+                    "vaultwarden_subpath": "/secret",
+                },
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_subpath",),
+            ),
+            ProbeCase(
                 "valid_rocket_hostname_string_port_and_redirect_codes",
                 {
                     "vaultwarden_rocket_address": "vault-backend.internal",

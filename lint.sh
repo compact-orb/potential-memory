@@ -96,6 +96,9 @@ check_python_tests() {
     if [[ -d filter_plugins ]]; then
         py_dirs+=(filter_plugins)
     fi
+    if [[ -d plugin_utils ]]; then
+        py_dirs+=(plugin_utils)
+    fi
     while IFS= read -r -d '' candidate; do
         py_files+=("${candidate}")
     done < <(
@@ -104,7 +107,7 @@ check_python_tests() {
     )
     if [[ ${#py_files[@]} -eq 0 ]]; then
         echo "ERROR: No Python files found under scripts/, tests/," \
-            "test_plugins/, filter_plugins/, or roles/" >&2
+            "test_plugins/, filter_plugins/, plugin_utils/, or roles/" >&2
         exit 1
     fi
     local tmp_cache rc=0
