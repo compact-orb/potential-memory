@@ -3,14 +3,16 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
-import jinja2
-import yaml
+from tests.ansible_test_helpers import (
+    ProbeCase,
+    assert_disabled_role_skips,
+    load_yaml,
+    make_jinja_env,
+    run_assertion_probe_batch,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROLE_DIR = REPO_ROOT / "roles" / "mail_mcp"
@@ -18,27 +20,11 @@ DEFAULTS_PATH = ROLE_DIR / "defaults" / "main.yml"
 TEMPLATES_DIR = ROLE_DIR / "templates"
 
 
-def _load_yaml(path: Path) -> object:
-    with path.open(encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
-
-
-def _make_jinja_env(templates_dir: Path) -> jinja2.Environment:
-    env = jinja2.Environment(
-        loader=jinja2.FileSystemLoader(str(templates_dir)),
-        undefined=jinja2.StrictUndefined,
-        keep_trailing_newline=True,
-    )
-    env.filters["bool"] = lambda val: bool(val)
-    return env
-
-
 class TestMailMcpRole(unittest.TestCase):
     """Tests for opt-in mail_mcp + mcp-auth-proxy role."""
 
     def test_disabled_by_default_skips_configure(self) -> None:
-        self.assertIsNotNone(shutil.which("ansible-playbook"))
-        defaults = _load_yaml(DEFAULTS_PATH)
+        defaults = load_yaml(DEFAULTS_PATH)
         assert isinstance(defaults, dict)
         self.assertIs(defaults["mail_mcp_enabled"], False)
         self.assertEqual(defaults["mail_mcp_http_port"], 8001)
@@ -47,44 +33,14 @@ class TestMailMcpRole(unittest.TestCase):
         self.assertEqual(
             defaults["mail_mcp_auth_proxy_trusted_proxies"], ["127.0.0.1/32"]
         )
-
-        with tempfile.TemporaryDirectory() as tmp_str:
-            pb = Path(tmp_str) / "probe.yml"
-            pb.write_text(
-                yaml.safe_dump(
-                    [
-                        {
-                            "name": "Probe disabled mail_mcp role",
-                            "hosts": "localhost",
-                            "connection": "local",
-                            "gather_facts": False,
-                            "vars": {"systemd_is_booted": False},
-                            "roles": [str(ROLE_DIR)],
-                        }
-                    ],
-                    sort_keys=False,
-                ),
-                encoding="utf-8",
-            )
-            res = subprocess.run(
-                ["ansible-playbook", "--inventory=localhost,", str(pb)],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=30,
-            )
-        self.assertEqual(
-            res.returncode, 0, msg=f"stdout={res.stdout}\nstderr={res.stderr}"
-        )
-        self.assertIn("skipping", res.stdout)
-        self.assertIn("failed=0", res.stdout)
+        assert_disabled_role_skips(self, ROLE_DIR)
 
     def test_templates_match_unit_contracts_and_no_secrets(self) -> None:
-        defaults = _load_yaml(DEFAULTS_PATH)
+        defaults = load_yaml(DEFAULTS_PATH)
         assert isinstance(defaults, dict)
         ctx = dict(defaults)
         ctx["mail_mcp_domain"] = "https://mail.example.com"
-        env = _make_jinja_env(TEMPLATES_DIR)
+        env = make_jinja_env(TEMPLATES_DIR)
 
         mail_env = env.get_template("mail-mcp.env.j2").render(ctx)
         self.assertIn("MAIL_MCP_TRANSPORT=http", mail_env)
@@ -112,7 +68,7 @@ class TestMailMcpRole(unittest.TestCase):
         self.assertNotIn("AUTH_HMAC_SECRET", proxy_env)
 
     def test_configure_contract_and_host_managed_secrets(self) -> None:
-        tasks = _load_yaml(ROLE_DIR / "tasks" / "configure.yml")
+        tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(tasks, list)
 
         for task in tasks:
@@ -167,12 +123,12 @@ class TestMailMcpRole(unittest.TestCase):
         )
 
     def test_configure_assertions(self) -> None:
-        tasks = _load_yaml(ROLE_DIR / "tasks" / "configure.yml")
+        tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(tasks, list)
         assert_task = tasks[0]
-        base_vars = _load_yaml(DEFAULTS_PATH)
-        assert isinstance(base_vars, dict)
-        base_vars = dict(base_vars)
+        raw_defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(raw_defaults, dict)
+        base_vars = dict(raw_defaults)
         base_vars.update(
             {
                 "mail_mcp_domain": "https://mail.example.com",
@@ -180,56 +136,45 @@ class TestMailMcpRole(unittest.TestCase):
                 "mail_mcp_certbot_enabled": False,
             }
         )
-        with tempfile.TemporaryDirectory() as tmp_str:
-            pb = Path(tmp_str) / "probe.yml"
-
-            def _run(overrides: dict[str, object]) -> int:
-                vars_map = dict(base_vars)
-                vars_map.update(overrides)
-                pb.write_text(
-                    yaml.safe_dump(
-                        [
-                            {
-                                "name": "Probe mail_mcp assertions",
-                                "hosts": "localhost",
-                                "connection": "local",
-                                "gather_facts": False,
-                                "vars": vars_map,
-                                "tasks": [assert_task],
-                            }
-                        ]
-                    ),
-                    encoding="utf-8",
-                )
-                res = subprocess.run(
-                    ["ansible-playbook", "--inventory=localhost,", str(pb)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=30,
-                )
-                return res.returncode
-
-            self.assertEqual(_run({}), 0)
-            self.assertEqual(
-                _run({"mail_mcp_auth_proxy_refresh_grace_period": "0"}), 0
-            )
-            self.assertEqual(
-                _run({"mail_mcp_auth_proxy_refresh_grace_period": "2m30s"}), 0
-            )
-            self.assertNotEqual(
-                _run({"mail_mcp_domain": "https://mail.example.com/sub"}), 0
-            )
-            self.assertNotEqual(
-                _run({"mail_mcp_auth_proxy_port": 8001}), 0
-            )
-            self.assertNotEqual(
-                _run({"mail_mcp_auth_proxy_refresh_grace_period": "-5s"}), 0
-            )
-            self.assertNotEqual(
-                _run({"mail_mcp_auth_proxy_trusted_proxies": ["127.0.0.1"]}),
-                0,
-            )
+        cases = (
+            ProbeCase("valid_defaults", {}, expect_pass=True),
+            ProbeCase(
+                "valid_zero_grace_period",
+                {"mail_mcp_auth_proxy_refresh_grace_period": "0"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_compound_grace_period",
+                {"mail_mcp_auth_proxy_refresh_grace_period": "2m30s"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "domain_with_subpath_rejected",
+                {"mail_mcp_domain": "https://mail.example.com/sub"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "port_collision_rejected",
+                {"mail_mcp_auth_proxy_port": 8001},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "negative_grace_period_rejected",
+                {"mail_mcp_auth_proxy_refresh_grace_period": "-5s"},
+                expect_pass=False,
+            ),
+            ProbeCase(
+                "trusted_proxy_without_cidr_rejected",
+                {"mail_mcp_auth_proxy_trusted_proxies": ["127.0.0.1"]},
+                expect_pass=False,
+            ),
+        )
+        run_assertion_probe_batch(
+            self,
+            tasks=[assert_task],
+            base_vars=base_vars,
+            cases=cases,
+        )
 
 
 if __name__ == "__main__":
