@@ -116,13 +116,10 @@
     _vaultwarden_public_host: >-
       {{ vaultwarden_domain | ansible.builtin.urlsplit('hostname') }}
 
-- name: Configure shared NGINX and Certbot base
+- name: Configure shared NGINX base
   ansible.builtin.include_role:
     name: nginx
     tasks_from: base.yml
-  vars:
-    nginx_certbot_enabled: "{{ vaultwarden_certbot_enabled }}"
-    nginx_certbot_webroot: "{{ vaultwarden_certbot_webroot }}"
 
 - name: Configure Vaultwarden NGINX virtual host
   ansible.builtin.include_role:

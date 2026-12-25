@@ -85,13 +85,10 @@
     _gcm_control_public_host: >-
       {{ gcm_control_domain | ansible.builtin.urlsplit('hostname') }}
 
-- name: Configure shared NGINX and Certbot base
+- name: Configure shared NGINX base
   ansible.builtin.include_role:
     name: nginx
     tasks_from: base.yml
-  vars:
-    nginx_certbot_enabled: "{{ gcm_control_certbot_enabled }}"
-    nginx_certbot_webroot: "{{ gcm_control_certbot_webroot }}"
 
 - name: Grant nginx access to gcm-control UNIX socket group
   ansible.builtin.user:

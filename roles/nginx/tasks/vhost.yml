@@ -105,6 +105,15 @@
   loop_control:
     label: "{{ item.name }}"
 
+- name: Create Certbot webroot directory for {{ nginx_vhost_name }}
+  ansible.builtin.file:
+    path: "{{ nginx_certbot_webroot }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: nginx_certbot_enabled | bool
+
 - name: Check existing TLS certificate for {{ nginx_cert_domain }}
   ansible.builtin.stat:
     path: "/etc/letsencrypt/live/{{ nginx_cert_domain }}/{{ item }}"
@@ -227,3 +236,10 @@
     mode: '0600'
   no_log: "{{ (nginx_subpath | length > 0) | bool }}"
   notify: Reload nginx
+
+- name: Enable and start certbot.timer
+  ansible.builtin.systemd_service:
+    name: certbot.timer
+    enabled: true
+    state: "{{ 'started' if systemd_is_booted else omit }}"
+  when: nginx_certbot_enabled | bool

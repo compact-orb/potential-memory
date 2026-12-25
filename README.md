@@ -270,15 +270,17 @@ sudo ansible-playbook local.yml --check --diff \
 Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
 `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
 
-- `tasks_from: base.yml` installs `/etc/nginx/nginx.conf` (with catch-all
-  `default_server` rejection: HTTP `444` and HTTPS `ssl_reject_handshake on`,
-  plus `geo $realip_remote_addr $nginx_edge_allowed`), `reload-nginx.sh`,
-  `nginx.service`, `certbot.timer`, and optional Bunny CDN IP sync
-  (`update-bunny-ips.timer`) and `nftables` port-443 firewall
-  (`nginx-edge-firewall.service`).
-- `tasks_from: vhost.yml` validates inputs, bootstraps an HTTP-only ACME
-  webroot vhost to issue a Certbot cert when `fullchain.pem`/`privkey.pem` are
-  missing, and renders `/etc/nginx/conf.d/<nginx_vhost_name>.conf`.
+- `tasks_from: base.yml` runs at most once per host per play and installs
+  `/etc/nginx/nginx.conf` (with catch-all `default_server` rejection: HTTP
+  `444` and HTTPS `ssl_reject_handshake on`, plus
+  `geo $realip_remote_addr $nginx_edge_allowed`), `reload-nginx.sh`,
+  `nginx.service`, and optional Bunny CDN IP sync (`update-bunny-ips.timer`)
+  and `nftables` port-443 firewall (`nginx-edge-firewall.service`).
+- `tasks_from: vhost.yml` validates inputs, creates `nginx_certbot_webroot`
+  and enables/starts `certbot.timer` when `nginx_certbot_enabled` is `true`,
+  bootstraps an HTTP-only ACME webroot vhost to issue a Certbot cert when
+  `fullchain.pem`/`privkey.pem` are missing, and renders
+  `/etc/nginx/conf.d/<nginx_vhost_name>.conf`.
 - Required variables for `vhost.yml`: `nginx_vhost_name`, `nginx_cert_domain`,
   `nginx_server_names`, `nginx_upstream`, and `nginx_certbot_email` (when
   `nginx_certbot_enabled: true`).
