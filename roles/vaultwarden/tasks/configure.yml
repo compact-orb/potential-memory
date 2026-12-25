@@ -15,8 +15,7 @@
         {{ vaultwarden_subpath is string
            and ((vaultwarden_subpath | length == 0)
                 or (vaultwarden_domain is string
-                    and ((vaultwarden_domain.rstrip('/')
-                          | regex_replace('^https://[^/]+', ''))
+                    and ((vaultwarden_domain | pm_url_path)
                          == vaultwarden_subpath))) }}
       fail_msg: >-
         Invalid vaultwarden_subpath: must be empty or match the path portion

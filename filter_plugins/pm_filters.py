@@ -2,11 +2,34 @@
 
 from __future__ import annotations
 
+import importlib.util
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import ModuleType
 from urllib.parse import urlsplit
 
 import yaml
+
+_PM_UPSTREAM_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "plugin_utils"
+    / "pm_upstream.py"
+)
+
+
+def _load_pm_upstream() -> ModuleType:
+    """Load plugin_utils/pm_upstream.py relative to this plugin file."""
+    spec = importlib.util.spec_from_file_location(
+        "_pm_upstream", _PM_UPSTREAM_PATH
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load {_PM_UPSTREAM_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_PM_UPSTREAM = _load_pm_upstream()
 
 _TRUE_STRINGS = frozenset({"1", "on", "t", "true", "y", "yes"})
 _FALSE_STRINGS = frozenset({"", "0", "f", "false", "n", "no", "off"})
@@ -91,81 +114,19 @@ def parse_nginx_upstream(
     keepalive: object = 0,
 ) -> dict[str, object]:
     """Parse an http://, https://, or http://unix: NGINX upstream URL."""
-    if not isinstance(upstream, str) or "://" not in upstream:
-        raise ValueError(f"Invalid nginx_upstream URL: {upstream!r}")
-    if not isinstance(vhost_name, str):
-        raise TypeError(
-            f"Expected vhost_name string, got {type(vhost_name).__name__}"
-        )
-    if isinstance(keepalive, bool):
-        raise TypeError("keepalive must be an integer, not bool")
-    keepalive_count = int(keepalive)  # type: ignore[call-overload]
-
-    upstream_name = (
-        vhost_name.replace("-", "_").replace(".", "_") + "_backend"
-        if vhost_name
-        else ""
+    result: dict[str, object] = _PM_UPSTREAM.parse_nginx_upstream(
+        upstream,
+        vhost_name=vhost_name,
+        keepalive=keepalive,
     )
+    return result
 
-    if upstream.startswith("http://unix:"):
-        socket = upstream.split("://", 1)[1]
-        base = (
-            f"http://{upstream_name}"
-            if keepalive_count > 0
-            else f"http://{socket}"
-        )
-        return {
-            "is_unix": True,
-            "scheme": "http",
-            "host": "",
-            "hostport": socket,
-            "path": "",
-            "server": socket,
-            "name": upstream_name,
-            "base": base,
-        }
 
-    scheme, rest = upstream.split("://", 1)
-    if scheme not in ("http", "https") or not rest:
-        raise ValueError(f"Invalid nginx_upstream URL: {upstream!r}")
-
-    if "/" in rest:
-        hostport, raw_path = rest.split("/", 1)
-        path = "/" + raw_path
-    else:
-        hostport, path = rest, ""
-
-    if not hostport:
-        raise ValueError(f"Invalid nginx_upstream URL: {upstream!r}")
-
-    if hostport.startswith("["):
-        if "]" not in hostport:
-            raise ValueError(f"Invalid nginx_upstream URL: {upstream!r}")
-        host = hostport.split("]", 1)[0][1:]
-    else:
-        host = hostport.split(":", 1)[0]
-
-    has_port = ":" in hostport.split("]")[-1]
-    if scheme == "https" and not has_port:
-        server = f"{hostport}:443"
-    else:
-        server = hostport
-
-    if keepalive_count > 0:
-        base = f"{scheme}://{upstream_name}"
-    else:
-        base = f"{scheme}://{hostport}"
-
-    return {
-        "is_unix": False,
-        "scheme": scheme,
-        "host": host,
-        "hostport": hostport,
-        "path": path,
-        "server": server,
-        "name": upstream_name,
-        "base": base,
-    }
+def url_path(url: object) -> str:
+    """Return the normalized URL path without trailing slashes."""
+    if not isinstance(url, str):
+        raise TypeError(f"Expected URL string, got {type(url).__name__}")
+    return urlsplit(url).path.rstrip("/")
 
 
 def build_nginx_vhost_vars(
@@ -218,4 +179,5 @@ class FilterModule:
             "pm_nginx_sync_bunny": nginx_sync_bunny,
             "pm_nginx_vhost_option_keys": nginx_vhost_option_keys,
             "pm_parse_nginx_upstream": parse_nginx_upstream,
+            "pm_url_path": url_path,
         }

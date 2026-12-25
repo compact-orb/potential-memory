@@ -20,6 +20,7 @@ class TestPmFilters(unittest.TestCase):
             "pm_nginx_sync_bunny",
             "pm_nginx_vhost_option_keys",
             "pm_parse_nginx_upstream",
+            "pm_url_path",
         }
         self.assertEqual(set(exported.keys()), expected_names)
         for name, fn in exported.items():
@@ -210,7 +211,32 @@ class TestPmFilters(unittest.TestCase):
             "ftp://127.0.0.1:21",
             "http://",
             "http:///only-path",
+            "http://2001:db8::1:8000",
+            "http://::1:8000",
+            "http://2001:db8::1",
+            "https://::1",
             "http://[::1",
+            "http://[::1]foo",
+            "http://[::1]:",
+            "http://[]",
+            "http://[2001:db8:::1]:8000",
+            "http://[2001:db8::1::2]:8000",
+            "http://[127.0.0.1]:8000",
+            "http://[fe80::1%eth0]:8000",
+            "http://[::1]:0",
+            "http://[::1]:65536",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:abc",
+            "http://127.0.0.1:",
+            "http://999.999.999.999:8000",
+            "http://-bad.example.com:8000",
+            "http://127.0.0.1:8000/bad;path",
+            "http://unix:relative.sock",
+            "http://unix:/run/../bad.sock",
+            "http://unix:/run/dir/",
+            "http://unix:/",
         ):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
@@ -223,6 +249,29 @@ class TestPmFilters(unittest.TestCase):
                 "http://127.0.0.1:8000",
                 vhost_name=123,  # type: ignore[arg-type]
             )
+
+    def test_url_path(self) -> None:
+        cases = (
+            ("https://vault.example.com", ""),
+            ("https://vault.example.com/", ""),
+            ("https://vault.example.com///", ""),
+            ("https://vault.example.com/secret", "/secret"),
+            ("https://vault.example.com/secret/", "/secret"),
+            ("https://vault.example.com:8443/a/b/", "/a/b"),
+            ("https://vault.example.com/secret?foo=bar", "/secret"),
+            ("https://vault.example.com/secret/?foo=bar#frag", "/secret"),
+            ("https://vault.example.com/secret#frag", "/secret"),
+            ("https://vault.example.com?foo=bar#frag", ""),
+            ("https://vault.example.com/#frag", ""),
+        )
+        for raw, expected in cases:
+            with self.subTest(url=raw):
+                self.assertEqual(pf.url_path(raw), expected)
+
+        for bad in (None, 123, ["https://vault.example.com"]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(TypeError):
+                    pf.url_path(bad)
 
     def test_build_nginx_vhost_vars_derives_host_and_dedups(
         self,

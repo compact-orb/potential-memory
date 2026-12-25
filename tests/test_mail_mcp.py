@@ -213,6 +213,16 @@ class TestMailMcpRole(unittest.TestCase):
                 expect_pass=True,
             ),
             ProbeCase(
+                "valid_compound_grace_period",
+                {"mail_mcp_auth_proxy_refresh_grace_period": "1m30s"},
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "valid_fractional_grace_period",
+                {"mail_mcp_auth_proxy_refresh_grace_period": "0.5h"},
+                expect_pass=True,
+            ),
+            ProbeCase(
                 "valid_ipv6_loopback_hosts",
                 {
                     "mail_mcp_http_host": "::1",
@@ -264,6 +274,25 @@ class TestMailMcpRole(unittest.TestCase):
                 "negative_grace_period_rejected",
                 {"mail_mcp_auth_proxy_refresh_grace_period": "-5s"},
                 expect_pass=False,
+                expected_errors=(
+                    "Invalid mail_mcp_auth_proxy_refresh_grace_period",
+                ),
+            ),
+            ProbeCase(
+                "empty_grace_period_rejected",
+                {"mail_mcp_auth_proxy_refresh_grace_period": ""},
+                expect_pass=False,
+                expected_errors=(
+                    "Invalid mail_mcp_auth_proxy_refresh_grace_period",
+                ),
+            ),
+            ProbeCase(
+                "non_string_grace_period_rejected",
+                {"mail_mcp_auth_proxy_refresh_grace_period": 60},
+                expect_pass=False,
+                expected_errors=(
+                    "Invalid mail_mcp_auth_proxy_refresh_grace_period",
+                ),
             ),
             ProbeCase(
                 "trusted_proxy_without_cidr_rejected",

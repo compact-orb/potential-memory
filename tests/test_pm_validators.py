@@ -24,6 +24,7 @@ class TestPmValidators(unittest.TestCase):
             "pm_https_url",
             "pm_https_origin_url",
             "pm_nginx_upstream",
+            "pm_go_duration",
             "pm_gcm_dns_upstream",
             "pm_gcm_dns_domain",
             "pm_subpath",
@@ -302,6 +303,7 @@ class TestPmValidators(unittest.TestCase):
             "http://2001:db8::1",
             "https://::1",
             "http://[::1",
+            "http://[::1]foo",
             "http://[]",
             "http://[2001:db8:::1]:8000",
             "http://[2001:db8::1::2]:8000",
@@ -320,6 +322,41 @@ class TestPmValidators(unittest.TestCase):
         for bad in invalid:
             with self.subTest(invalid=bad):
                 self.assertFalse(pv.is_nginx_upstream(bad))
+
+    def test_is_go_duration(self) -> None:
+        valid = (
+            "0",
+            "60s",
+            "1m30s",
+            "0.5h",
+            "100ms",
+            "250us",
+            "10ns",
+            "2h45m10.5s",
+        )
+        for val in valid:
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_go_duration(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            0,
+            60,
+            True,
+            False,
+            ["60s"],
+            "-5s",
+            "60",
+            "60d",
+            "60s\n",
+            " 60s",
+            ".5s",
+            "1.s",
+        )
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_go_duration(bad))
 
     def test_is_gcm_dns_upstream(self) -> None:
         valid = (

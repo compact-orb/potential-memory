@@ -2,10 +2,34 @@
 
 from __future__ import annotations
 
+import importlib.util
 import ipaddress
 import re
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from types import ModuleType
 from urllib.parse import urlsplit
+
+_PM_UPSTREAM_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "plugin_utils"
+    / "pm_upstream.py"
+)
+
+
+def _load_pm_upstream() -> ModuleType:
+    """Load plugin_utils/pm_upstream.py relative to this plugin file."""
+    spec = importlib.util.spec_from_file_location(
+        "_pm_upstream", _PM_UPSTREAM_PATH
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load {_PM_UPSTREAM_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_PM_UPSTREAM = _load_pm_upstream()
 
 _HOSTNAME_RE = re.compile(
     r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
@@ -15,7 +39,6 @@ _HOSTNAME_RE = re.compile(
 _DOTTED_NUMERIC_RE = re.compile(r"\A[0-9]+(?:\.[0-9]+)+\Z", re.ASCII)
 _ASCII_DIGITS_RE = re.compile(r"\A[0-9]+\Z", re.ASCII)
 _PREFIX_LEN_RE = re.compile(r"\A[0-9]{1,3}\Z", re.ASCII)
-_PORT_STR_RE = re.compile(r"\A[0-9]{1,5}\Z", re.ASCII)
 _DNS_PORT_RE = re.compile(r"\A[1-9][0-9]{0,4}\Z", re.ASCII)
 _ABS_PATH_RE = re.compile(r"\A/[A-Za-z0-9._/-]+\Z", re.ASCII)
 _SUBPATH_RE = re.compile(
@@ -29,7 +52,10 @@ _LOCATION_PATH_RE = re.compile(
 _ENV_KEY_RE = re.compile(r"\A[A-Z_][A-Z0-9_]*\Z", re.ASCII)
 _CERTBOT_EMAIL_RE = re.compile(r"\A[^-\s][^\s]*\Z")
 _HTTPS_NO_WS_RE = re.compile(r"\Ahttps://[^\s]+\Z")
-_UPSTREAM_PATH_RE = re.compile(r"\A/[A-Za-z0-9._~/-]*\Z", re.ASCII)
+_GO_DURATION_RE = re.compile(
+    r"\A(?:0|(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|ms|s|m|h))+)\Z",
+    re.ASCII,
+)
 _NGINX_VHOST_NAME_RE = re.compile(r"\A[a-z0-9][a-z0-9-]*\Z", re.ASCII)
 _NGINX_CLIENT_MAX_BODY_SIZE_RE = re.compile(
     r"\A[0-9]+[kKmMgG]?\Z",
@@ -181,53 +207,18 @@ def is_https_origin_url(value: object) -> bool:
     return is_https_url(value, origin_only=True)
 
 
-def _valid_url_port(port_str: str) -> bool:
-    return bool(_PORT_STR_RE.match(port_str)) and 1 <= int(port_str) <= 65535
-
-
 def is_nginx_upstream(value: object) -> bool:
     """Return True for valid http://, https://, or http://unix: upstreams."""
-    if not isinstance(value, str):
+    try:
+        _PM_UPSTREAM.parse_nginx_upstream(value)
+    except ValueError:
         return False
-    if value.startswith("http://unix:"):
-        sock_path = value[len("http://unix:"):]
-        return is_abs_path(sock_path, allow_trailing_slash=False)
-    if value.startswith("http://"):
-        rest = value[len("http://"):]
-    elif value.startswith("https://"):
-        rest = value[len("https://"):]
-    else:
-        return False
-
-    if "/" in rest:
-        auth, raw_path = rest.split("/", 1)
-        path = "/" + raw_path
-    else:
-        auth, path = rest, ""
-
-    if path and not _UPSTREAM_PATH_RE.match(path):
-        return False
-    if not auth:
-        return False
-
-    if auth.startswith("["):
-        if "]" not in auth:
-            return False
-        host_part, port_part = auth[1:].split("]", 1)
-        if not is_ipv6(host_part):
-            return False
-        if not port_part:
-            return True
-        return port_part.startswith(":") and _valid_url_port(port_part[1:])
-
-    parts = auth.split(":")
-    if len(parts) > 2:
-        return False
-    if not is_hostname(parts[0]):
-        return False
-    if len(parts) == 2:
-        return _valid_url_port(parts[1])
     return True
+
+
+def is_go_duration(value: object) -> bool:
+    """Return True for '0' or a non-negative Go duration string."""
+    return isinstance(value, str) and bool(_GO_DURATION_RE.match(value))
 
 
 def is_gcm_dns_upstream(value: object) -> bool:
@@ -410,6 +401,7 @@ class TestModule:
             "pm_https_url": is_https_url,
             "pm_https_origin_url": is_https_origin_url,
             "pm_nginx_upstream": is_nginx_upstream,
+            "pm_go_duration": is_go_duration,
             "pm_gcm_dns_upstream": is_gcm_dns_upstream,
             "pm_gcm_dns_domain": is_gcm_dns_domain,
             "pm_subpath": is_subpath,
