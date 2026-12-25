@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -16,6 +18,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 LINT_SCRIPT_PATH = REPO_ROOT / "lint.sh"
+README_PATH = REPO_ROOT / "README.md"
 
 
 def _load_ci_workflow() -> dict[object, object]:
@@ -23,6 +26,30 @@ def _load_ci_workflow() -> dict[object, object]:
         data = yaml.safe_load(handle)
     assert isinstance(data, dict)
     return data
+
+
+def _extract_apt_install_packages(run_cmd: str) -> list[str]:
+    joined = re.sub(r"\\\n", " ", run_cmd)
+    packages: list[str] = []
+    for line in joined.splitlines():
+        tokens = shlex.split(line, comments=True)
+        for idx, token in enumerate(tokens):
+            if token != "apt-get":
+                continue
+            scan = idx + 1
+            while scan < len(tokens) and (
+                tokens[scan].startswith("-") or "$" in tokens[scan]
+            ):
+                scan += 1
+            if scan >= len(tokens) or tokens[scan] != "install":
+                continue
+            for arg in tokens[scan + 1:]:
+                if arg in ("&&", "||", ";", "|", "&"):
+                    break
+                if arg.startswith("-") or "$" in arg or "=" in arg:
+                    continue
+                packages.append(arg)
+    return packages
 
 
 def _run_lint_func(
@@ -244,6 +271,47 @@ class TestCiWorkflow(unittest.TestCase):
                     msg=f"Job ci apt-get step must declare {pkg}",
                 )
         self.assertGreater(apt_install_steps, 0)
+
+    def test_readme_validation_lists_all_ci_apt_packages(self) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        self.assertIsInstance(jobs, dict)
+        assert isinstance(jobs, dict)
+
+        ci_job = jobs.get("ci")
+        self.assertIsInstance(ci_job, dict)
+        assert isinstance(ci_job, dict)
+        steps = ci_job.get("steps", [])
+        self.assertIsInstance(steps, list)
+        assert isinstance(steps, list)
+
+        ci_packages: list[str] = []
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            run_cmd = step.get("run")
+            if isinstance(run_cmd, str) and "apt-get" in run_cmd:
+                ci_packages.extend(_extract_apt_install_packages(run_cmd))
+        self.assertGreater(len(ci_packages), 0)
+
+        readme_text = README_PATH.read_text(encoding="utf-8")
+        match = re.search(
+            r"^## Validation\n(.*?)(?=^## |\Z)",
+            readme_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(match, msg="README.md must have ## Validation")
+        assert match is not None
+        validation_section = match.group(1)
+
+        for pkg in ci_packages:
+            self.assertIn(
+                f"`{pkg}`",
+                validation_section,
+                msg=(
+                    f"README.md ## Validation must list CI package {pkg}"
+                ),
+            )
 
     def test_unit_test_step_uses_lint_sh_tests_only(self) -> None:
         workflow = _load_ci_workflow()

@@ -474,8 +474,9 @@ Host-managed files (`root:root`, `0600`, never written by Ansible):
 ## Validation
 
 Local validation uses the same packages installed by `.github/workflows/ci.yml`:
-`ansible-core`, `ansible-lint`, `gnupg`, `python3-jinja2`, `python3-yaml`,
-`shellcheck`, `sqlite3`, `systemd` (for `systemd-analyze`), and `yamllint`.
+`ansible-core`, `ansible-lint`, `flake8`, `gnupg`, `mypy`, `python3-jinja2`,
+`python3-yaml`, `shellcheck`, `sqlite3`, `systemd` (for `systemd-analyze`), and
+`yamllint`.
 
 Run all lint checks and unit tests together:
 
