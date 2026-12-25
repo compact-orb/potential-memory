@@ -15,6 +15,7 @@ class TestPmFilters(unittest.TestCase):
         exported = pf.FilterModule().filters()
         expected_names = {
             "pm_bracket_ipv6_host",
+            "pm_build_nginx_vhost_vars",
             "pm_nginx_sync_bunny",
             "pm_parse_nginx_upstream",
         }
@@ -202,6 +203,87 @@ class TestPmFilters(unittest.TestCase):
                 "http://127.0.0.1:8000",
                 vhost_name=123,  # type: ignore[arg-type]
             )
+
+    def test_build_nginx_vhost_vars_derives_host_dedups_and_falls_back(
+        self,
+    ) -> None:
+        nginx_defaults: dict[str, object] = {
+            "nginx_certbot_enabled": True,
+            "nginx_certbot_email": "",
+            "nginx_certbot_webroot": "/var/lib/certbot/webroot",
+            "nginx_client_max_body_size": "10M",
+            "nginx_trusted_proxies": [],
+            "nginx_real_ip_header": "X-Forwarded-For",
+            "nginx_proxy_buffering": True,
+            "nginx_proxy_request_buffering": True,
+            "nginx_proxy_read_timeout": "",
+            "nginx_upstream_keepalive": 16,
+            "nginx_subpath": "",
+            "nginx_location_path": "",
+            "nginx_allow_edge_only": False,
+            "nginx_extra_location_config": [],
+            "nginx_restart_needed": False,
+        }
+        built = pf.build_nginx_vhost_vars(
+            {
+                "vhost_name": "vaultwarden",
+                "domain": "https://vault.example.com:8443/secret",
+                "origin_domain": "origin.example.com",
+                "upstream": "http://127.0.0.1:8000",
+                "client_max_body_size": "525M",
+                "proxy_request_buffering": False,
+                "subpath": "/secret",
+            },
+            nginx_defaults=nginx_defaults,
+        )
+        self.assertEqual(built["nginx_vhost_name"], "vaultwarden")
+        self.assertEqual(built["nginx_cert_domain"], "origin.example.com")
+        self.assertEqual(
+            built["nginx_server_names"],
+            ["origin.example.com", "vault.example.com"],
+        )
+        self.assertEqual(built["nginx_upstream"], "http://127.0.0.1:8000")
+        self.assertEqual(built["nginx_client_max_body_size"], "525M")
+        self.assertIs(built["nginx_proxy_request_buffering"], False)
+        self.assertEqual(built["nginx_subpath"], "/secret")
+        self.assertIs(built["nginx_certbot_enabled"], True)
+        self.assertEqual(
+            built["nginx_certbot_webroot"], "/var/lib/certbot/webroot"
+        )
+        self.assertEqual(built["nginx_real_ip_header"], "X-Forwarded-For")
+        self.assertEqual(built["nginx_trusted_proxies"], [])
+        self.assertIs(built["nginx_allow_edge_only"], False)
+
+        deduped = pf.build_nginx_vhost_vars(
+            {
+                "vhost_name": "mail-mcp",
+                "domain": "https://mail.example.com",
+                "origin_domain": "mail.example.com",
+                "upstream": "http://127.0.0.1:8002",
+            },
+            nginx_defaults=nginx_defaults,
+        )
+        self.assertEqual(deduped["nginx_server_names"], ["mail.example.com"])
+
+    def test_build_nginx_vhost_vars_preserves_explicit_none_and_rejects_bad(
+        self,
+    ) -> None:
+        built = pf.build_nginx_vhost_vars(
+            {
+                "vhost_name": "gcm-control",
+                "domain": "https://gcm.example.com",
+                "origin_domain": "origin.example.com",
+                "upstream": "http://unix:/run/gcm-control/control.sock",
+                "trusted_proxies": None,
+            },
+            nginx_defaults={"nginx_trusted_proxies": []},
+        )
+        self.assertIsNone(built["nginx_trusted_proxies"])
+
+        with self.assertRaises(TypeError):
+            pf.build_nginx_vhost_vars(["not-a-mapping"])
+        with self.assertRaises(TypeError):
+            pf.build_nginx_vhost_vars({}, nginx_defaults=["not-a-mapping"])
 
 
 if __name__ == "__main__":

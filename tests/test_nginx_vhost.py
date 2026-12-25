@@ -190,9 +190,11 @@ class TestNginxVhostRole(unittest.TestCase):
             self.assertNotIn("upstream ", no_ka)
             self.assertIn(f"proxy_pass {upstream};", no_ka)
 
-        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
-        assert isinstance(vhost_tasks, list)
-        assert_task = vhost_tasks[0]
+        validate_tasks = load_yaml(
+            NGINX_ROLE_DIR / "tasks" / "validate_vhost.yml"
+        )
+        assert isinstance(validate_tasks, list)
+        assert_task = validate_tasks[0]
         base_vars = load_nginx_vhost_base_vars(
             {
                 "nginx_vhost_name": "vaultwarden",
@@ -295,8 +297,27 @@ class TestNginxVhostRole(unittest.TestCase):
             assert isinstance(template_args, dict)
             self.assertEqual(template_args.get("mode"), "0600")
 
-        # Live Ansible assertion checks for valid/invalid subpath inputs
-        assert_task = vhost_tasks[0]
+        # Verify vhost.yml delegates validation to validate_vhost.yml with
+        # zero inline regex assertions in either file.
+        vhost_text = (NGINX_ROLE_DIR / "tasks" / "vhost.yml").read_text(
+            encoding="utf-8"
+        )
+        validate_text = (
+            NGINX_ROLE_DIR / "tasks" / "validate_vhost.yml"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("is match(", vhost_text)
+        self.assertNotIn("is match(", validate_text)
+        self.assertEqual(
+            vhost_tasks[0].get("ansible.builtin.include_tasks"),
+            "validate_vhost.yml",
+        )
+
+        # Live Ansible assertion checks for valid/invalid subpath and vhost
+        validate_tasks = load_yaml(
+            NGINX_ROLE_DIR / "tasks" / "validate_vhost.yml"
+        )
+        assert isinstance(validate_tasks, list)
+        assert_task = validate_tasks[0]
         base_vars = load_nginx_vhost_base_vars(
             {
                 "nginx_vhost_name": "vaultwarden",
@@ -388,6 +409,42 @@ class TestNginxVhostRole(unittest.TestCase):
                 {"nginx_certbot_enabled": True, "nginx_certbot_email": ""},
                 expect_pass=False,
                 expected_errors=("Invalid nginx_certbot_email",),
+            ),
+            ProbeCase(
+                "bad_client_max_body_size",
+                {"nginx_client_max_body_size": "10MB"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_client_max_body_size",),
+            ),
+            ProbeCase(
+                "bad_real_ip_header",
+                {"nginx_real_ip_header": "Bad Header"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_real_ip_header",),
+            ),
+            ProbeCase(
+                "bad_proxy_read_timeout",
+                {"nginx_proxy_read_timeout": "60ms"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_proxy_read_timeout",),
+            ),
+            ProbeCase(
+                "bool_proxy_read_timeout",
+                {"nginx_proxy_read_timeout": True},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_proxy_read_timeout",),
+            ),
+            ProbeCase(
+                "bad_upstream_keepalive",
+                {"nginx_upstream_keepalive": -1},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream_keepalive",),
+            ),
+            ProbeCase(
+                "bool_upstream_keepalive",
+                {"nginx_upstream_keepalive": True},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_upstream_keepalive",),
             ),
         ]
         batch = run_assertion_probe_batch(
@@ -867,9 +924,11 @@ class TestNginxVhostRole(unittest.TestCase):
         )
 
     def test_nginx_unix_and_location_path_assertions(self) -> None:
-        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
-        assert isinstance(vhost_tasks, list)
-        assert_task = vhost_tasks[0]
+        validate_tasks = load_yaml(
+            NGINX_ROLE_DIR / "tasks" / "validate_vhost.yml"
+        )
+        assert isinstance(validate_tasks, list)
+        assert_task = validate_tasks[0]
         base_vars = load_nginx_vhost_base_vars(
             {
                 "nginx_vhost_name": "gcm-control",
@@ -1271,6 +1330,97 @@ class TestNginxVhostRole(unittest.TestCase):
             )
             self.assertFalse(svc1_webroot.exists())
             self.assertTrue(svc2_webroot.is_dir())
+
+    def test_service_vhost_helper_defaults_overrides_and_isolation(
+        self,
+    ) -> None:
+        tasks = [
+            {
+                "name": "Preflight vaultwarden with shared defaults",
+                "ansible.builtin.include_role": {
+                    "name": "nginx",
+                    "tasks_from": "service_vhost.yml",
+                },
+                "vars": {
+                    "nginx_service_prefix": "vaultwarden",
+                    "nginx_service_vhost_name": "vaultwarden",
+                    "nginx_service_upstream": "http://127.0.0.1:8000",
+                    "nginx_service_validate_only": True,
+                },
+            },
+            {
+                "name": "Assert vaultwarden resolved vhost vars",
+                "ansible.builtin.assert": {
+                    "that": [
+                        "_nginx_service_vhost.nginx_server_names "
+                        "== ['origin.example.com', 'vault.example.com']",
+                        "_nginx_service_vhost.nginx_certbot_webroot "
+                        "== '/var/lib/certbot/webroot'",
+                        "_nginx_service_vhost.nginx_subpath == '/vault'",
+                    ],
+                },
+            },
+            {
+                "name": "Preflight gcm-control without subpath leakage",
+                "ansible.builtin.include_role": {
+                    "name": "nginx",
+                    "tasks_from": "service_vhost.yml",
+                },
+                "vars": {
+                    "nginx_service_prefix": "gcm_control",
+                    "nginx_service_vhost_name": "gcm-control",
+                    "nginx_service_upstream": (
+                        "http://unix:/run/gcm-control/control.sock"
+                    ),
+                    "nginx_service_location_path": "/v1/",
+                    "nginx_service_proxy_buffering": False,
+                    "nginx_service_validate_only": True,
+                },
+            },
+            {
+                "name": "Assert gcm-control isolated from vaultwarden",
+                "ansible.builtin.assert": {
+                    "that": [
+                        "_nginx_service_vhost.nginx_server_names "
+                        "== ['gcm.example.com']",
+                        "_nginx_service_vhost.nginx_subpath == ''",
+                        "_nginx_service_vhost.nginx_location_path == '/v1/'",
+                        "not (_nginx_service_vhost.nginx_proxy_buffering "
+                        "| bool)",
+                    ],
+                },
+            },
+        ]
+        base_vars: dict[str, object] = {
+            "vaultwarden_domain": "https://vault.example.com:8443/vault",
+            "vaultwarden_origin_domain": "origin.example.com",
+            "vaultwarden_subpath": "/vault",
+            "vaultwarden_certbot_enabled": False,
+            "gcm_control_domain": "https://gcm.example.com",
+            "gcm_control_origin_domain": "gcm.example.com",
+            "gcm_control_certbot_enabled": False,
+        }
+        cases = (
+            ProbeCase("valid_sequential_services", {}, expect_pass=True),
+            ProbeCase(
+                "explicit_null_trusted_proxies_rejected",
+                {"vaultwarden_trusted_proxies": None},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_trusted_proxies",),
+            ),
+            ProbeCase(
+                "invalid_override_webroot_rejected",
+                {"gcm_control_certbot_webroot": "/var/lib/../etc"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_certbot_webroot",),
+            ),
+        )
+        run_assertion_probe_batch(
+            self,
+            tasks=tasks,
+            base_vars=base_vars,
+            cases=cases,
+        )
 
 
 if __name__ == "__main__":

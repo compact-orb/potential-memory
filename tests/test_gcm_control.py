@@ -39,7 +39,15 @@ class TestGcmControlRole(unittest.TestCase):
         self.assertEqual(defaults["gcm_dns_domain"], "gcm.internal")
         self.assertEqual(defaults["gcm_dns_upstreams"], EXPECTED_DNS_UPSTREAMS)
         self.assertEqual(defaults["gcm_p2p_port"], 0)
-        self.assertIs(defaults["gcm_control_allow_edge_only"], False)
+        for shared_key in (
+            "gcm_control_certbot_enabled",
+            "gcm_control_certbot_email",
+            "gcm_control_certbot_webroot",
+            "gcm_control_allow_edge_only",
+            "gcm_control_trusted_proxies",
+            "gcm_control_real_ip_header",
+        ):
+            self.assertNotIn(shared_key, defaults)
         assert_disabled_role_skips(self, ROLE_DIR)
 
     def test_config_env_template_non_secret(self) -> None:
@@ -101,31 +109,45 @@ class TestGcmControlRole(unittest.TestCase):
         self.assertEqual(
             [t["ansible.builtin.include_role"] for _, t in includes],
             [
+                {"name": "nginx", "tasks_from": "service_vhost.yml"},
                 {"name": "nginx", "tasks_from": "base.yml"},
-                {"name": "nginx", "tasks_from": "vhost.yml"},
+                {"name": "nginx", "tasks_from": "service_vhost.yml"},
             ],
         )
-        _, base_include = includes[0]
+        preflight_idx, preflight_include = includes[0]
+        self.assertIs(
+            preflight_include["vars"].get("nginx_service_validate_only"),
+            True,
+        )
+        first_mutating_idx = next(
+            i
+            for i, t in enumerate(tasks)
+            if isinstance(t, dict)
+            and any(
+                mod in t
+                for mod in (
+                    "ansible.builtin.file",
+                    "ansible.builtin.template",
+                    "ansible.builtin.user",
+                    "ansible.builtin.systemd_service",
+                )
+            )
+        )
+        self.assertLess(preflight_idx, first_mutating_idx)
+        _, base_include = includes[1]
         self.assertNotIn("vars", base_include)
-        vhost_idx, vhost_include = includes[1]
+        vhost_idx, vhost_include = includes[2]
         vhost_vars = vhost_include["vars"]
-        self.assertEqual(vhost_vars["nginx_vhost_name"], "gcm-control")
+        self.assertEqual(vhost_vars["nginx_service_prefix"], "gcm_control")
+        self.assertEqual(vhost_vars["nginx_service_vhost_name"], "gcm-control")
         self.assertEqual(
-            vhost_vars["nginx_upstream"],
+            vhost_vars["nginx_service_upstream"],
             "http://unix:{{ gcm_control_socket_path }}",
         )
-        self.assertEqual(vhost_vars["nginx_location_path"], "/v1/")
-        self.assertEqual(
-            vhost_vars["nginx_client_max_body_size"],
-            "{{ gcm_control_client_max_body_size }}",
-        )
-        self.assertIs(vhost_vars["nginx_proxy_buffering"], False)
-        self.assertEqual(
-            vhost_vars["nginx_allow_edge_only"],
-            "{{ gcm_control_allow_edge_only }}",
-        )
+        self.assertEqual(vhost_vars["nginx_service_location_path"], "/v1/")
+        self.assertIs(vhost_vars["nginx_service_proxy_buffering"], False)
         self.assertIn(
-            "_nginx_gcm_group", str(vhost_vars["nginx_restart_needed"])
+            "_nginx_gcm_group", str(vhost_vars["nginx_service_restart_needed"])
         )
 
         restart_idx, restart_task = next(
@@ -154,7 +176,7 @@ class TestGcmControlRole(unittest.TestCase):
     def test_configure_assertions(self) -> None:
         tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(tasks, list)
-        assert_task = tasks[0]
+        preflight_tasks = [tasks[0], tasks[1]]
         raw_defaults = load_yaml(DEFAULTS_PATH)
         assert isinstance(raw_defaults, dict)
         base_vars = dict(raw_defaults)
@@ -200,7 +222,7 @@ class TestGcmControlRole(unittest.TestCase):
                 "leading_dash_origin_rejected",
                 {"gcm_control_origin_domain": "-bad.example.com"},
                 expect_pass=False,
-                expected_errors=("Invalid gcm_control_origin_domain",),
+                expected_errors=("Invalid nginx_cert_domain",),
             ),
             ProbeCase(
                 "empty_certbot_email_rejected",
@@ -209,11 +231,31 @@ class TestGcmControlRole(unittest.TestCase):
                     "gcm_control_certbot_email": "",
                 },
                 expect_pass=False,
-                expected_errors=(
-                    "Invalid gcm_control_certbot_email: required when "
-                    "gcm_control_certbot_enabled is true, must contain no "
-                    "whitespace, and must not start with '-'.",
-                ),
+                expected_errors=("Invalid nginx_certbot_email",),
+            ),
+            ProbeCase(
+                "bad_certbot_webroot_rejected_before_mutation",
+                {"gcm_control_certbot_webroot": "/var/lib/../etc"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_certbot_webroot",),
+            ),
+            ProbeCase(
+                "bad_client_max_body_size_rejected_before_mutation",
+                {"gcm_control_client_max_body_size": "64kb"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_client_max_body_size",),
+            ),
+            ProbeCase(
+                "bad_trusted_proxies_rejected_before_mutation",
+                {"gcm_control_trusted_proxies": ["999.999.999.999/999"]},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_trusted_proxies",),
+            ),
+            ProbeCase(
+                "bad_real_ip_header_rejected_before_mutation",
+                {"gcm_control_real_ip_header": "Bad Header"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_real_ip_header",),
             ),
             ProbeCase(
                 "socket_traversal_rejected",
@@ -254,7 +296,7 @@ class TestGcmControlRole(unittest.TestCase):
         )
         run_assertion_probe_batch(
             self,
-            tasks=[assert_task],
+            tasks=preflight_tasks,
             base_vars=base_vars,
             cases=cases,
         )

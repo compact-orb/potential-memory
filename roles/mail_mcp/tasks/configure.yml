@@ -10,18 +10,6 @@
       fail_msg: >-
         Invalid mail_mcp_domain: must be an https:// origin URL without path,
         query, or fragment (required for mcp-auth-proxy EXTERNAL_URL).
-    - name: mail_mcp_origin_domain
-      ok: "{{ mail_mcp_origin_domain is pm_hostname }}"
-      fail_msg: >-
-        Invalid mail_mcp_origin_domain: must be a valid hostname.
-    - name: mail_mcp_certbot_email
-      ok: >-
-        {{ (not (mail_mcp_certbot_enabled | bool))
-           or (mail_mcp_certbot_email is pm_certbot_email) }}
-      fail_msg: >-
-        Invalid mail_mcp_certbot_email: required when
-        mail_mcp_certbot_enabled is true, must contain no whitespace, and
-        must not start with '-'.
     - name: mail_mcp_http_host
       ok: "{{ mail_mcp_http_host is pm_bare_host_or_ip }}"
       fail_msg: >-
@@ -72,6 +60,19 @@
         ranges (e.g. 127.0.0.1/32).
   loop_control:
     label: "{{ item.name }}"
+
+- name: Validate mail-mcp NGINX vhost parameters
+  ansible.builtin.include_role:
+    name: nginx
+    tasks_from: service_vhost.yml
+  vars:
+    nginx_service_prefix: mail_mcp
+    nginx_service_vhost_name: mail-mcp
+    nginx_service_upstream: >-
+      http://{{ mail_mcp_auth_proxy_host
+                | pm_bracket_ipv6_host }}:{{ mail_mcp_auth_proxy_port }}
+    nginx_service_proxy_buffering: false
+    nginx_service_validate_only: true
 
 - name: Ensure /etc/mail-mcp directory exists
   ansible.builtin.file:
@@ -125,11 +126,6 @@
     mode: '0600'
   notify: Restart mcp-auth-proxy
 
-- name: Derive public hostname from mail_mcp_domain
-  ansible.builtin.set_fact:
-    _mail_mcp_public_host: >-
-      {{ mail_mcp_domain | ansible.builtin.urlsplit('hostname') }}
-
 - name: Configure shared NGINX base
   ansible.builtin.include_role:
     name: nginx
@@ -138,23 +134,14 @@
 - name: Configure mail-mcp NGINX virtual host (via mcp-auth-proxy)
   ansible.builtin.include_role:
     name: nginx
-    tasks_from: vhost.yml
+    tasks_from: service_vhost.yml
   vars:
-    nginx_vhost_name: mail-mcp
-    nginx_cert_domain: "{{ mail_mcp_origin_domain }}"
-    nginx_server_names: >-
-      {{ [mail_mcp_origin_domain, _mail_mcp_public_host] | unique }}
-    nginx_upstream: >-
+    nginx_service_prefix: mail_mcp
+    nginx_service_vhost_name: mail-mcp
+    nginx_service_upstream: >-
       http://{{ mail_mcp_auth_proxy_host
                 | pm_bracket_ipv6_host }}:{{ mail_mcp_auth_proxy_port }}
-    nginx_certbot_enabled: "{{ mail_mcp_certbot_enabled }}"
-    nginx_certbot_email: "{{ mail_mcp_certbot_email }}"
-    nginx_certbot_webroot: "{{ mail_mcp_certbot_webroot }}"
-    nginx_client_max_body_size: "{{ mail_mcp_client_max_body_size }}"
-    nginx_proxy_buffering: false
-    nginx_allow_edge_only: "{{ mail_mcp_allow_edge_only }}"
-    nginx_trusted_proxies: "{{ mail_mcp_trusted_proxies }}"
-    nginx_real_ip_header: "{{ mail_mcp_real_ip_header }}"
+    nginx_service_proxy_buffering: false
 
 - name: Flush handlers before starting mail-mcp and mcp-auth-proxy
   ansible.builtin.meta: flush_handlers

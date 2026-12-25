@@ -10,10 +10,6 @@
       fail_msg: >-
         Invalid vaultwarden_domain: must be an https:// URL with a valid
         hostname.
-    - name: vaultwarden_origin_domain
-      ok: "{{ vaultwarden_origin_domain is pm_hostname }}"
-      fail_msg: >-
-        Invalid vaultwarden_origin_domain: must be a valid hostname.
     - name: vaultwarden_subpath
       ok: >-
         {{ vaultwarden_subpath is string
@@ -25,14 +21,6 @@
       fail_msg: >-
         Invalid vaultwarden_subpath: must be empty or match the path portion
         of vaultwarden_domain.
-    - name: vaultwarden_certbot_email
-      ok: >-
-        {{ (not (vaultwarden_certbot_enabled | bool))
-           or (vaultwarden_certbot_email is pm_certbot_email) }}
-      fail_msg: >-
-        Invalid vaultwarden_certbot_email: required when
-        vaultwarden_certbot_enabled is true, must contain no whitespace, and
-        must not start with '-'.
     - name: vaultwarden_web_vault_folder
       ok: "{{ vaultwarden_web_vault_folder is pm_abs_path }}"
       fail_msg: >-
@@ -60,6 +48,18 @@
         (integer or digit-only string, not a boolean).
   loop_control:
     label: "{{ item.name }}"
+
+- name: Validate Vaultwarden NGINX vhost parameters
+  ansible.builtin.include_role:
+    name: nginx
+    tasks_from: service_vhost.yml
+  vars:
+    nginx_service_prefix: vaultwarden
+    nginx_service_vhost_name: vaultwarden
+    nginx_service_upstream: >-
+      http://{{ vaultwarden_rocket_address
+                | pm_bracket_ipv6_host }}:{{ vaultwarden_rocket_port }}
+    nginx_service_validate_only: true
 
 # Vaultwarden service configuration (secrets stay out of git)
 
@@ -114,11 +114,6 @@
 
 # NGINX reverse proxy and Certbot origin TLS (shared nginx role)
 
-- name: Derive public hostname from vaultwarden_domain
-  ansible.builtin.set_fact:
-    _vaultwarden_public_host: >-
-      {{ vaultwarden_domain | ansible.builtin.urlsplit('hostname') }}
-
 - name: Configure shared NGINX base
   ansible.builtin.include_role:
     name: nginx
@@ -127,24 +122,13 @@
 - name: Configure Vaultwarden NGINX virtual host
   ansible.builtin.include_role:
     name: nginx
-    tasks_from: vhost.yml
+    tasks_from: service_vhost.yml
   vars:
-    nginx_vhost_name: vaultwarden
-    nginx_cert_domain: "{{ vaultwarden_origin_domain }}"
-    nginx_server_names: >-
-      {{ [vaultwarden_origin_domain, _vaultwarden_public_host] | unique }}
-    nginx_upstream: >-
+    nginx_service_prefix: vaultwarden
+    nginx_service_vhost_name: vaultwarden
+    nginx_service_upstream: >-
       http://{{ vaultwarden_rocket_address
                 | pm_bracket_ipv6_host }}:{{ vaultwarden_rocket_port }}
-    nginx_certbot_enabled: "{{ vaultwarden_certbot_enabled }}"
-    nginx_certbot_email: "{{ vaultwarden_certbot_email }}"
-    nginx_certbot_webroot: "{{ vaultwarden_certbot_webroot }}"
-    nginx_client_max_body_size: "{{ vaultwarden_client_max_body_size }}"
-    nginx_proxy_request_buffering: "{{ vaultwarden_proxy_request_buffering }}"
-    nginx_subpath: "{{ vaultwarden_subpath }}"
-    nginx_allow_edge_only: "{{ vaultwarden_allow_edge_only }}"
-    nginx_trusted_proxies: "{{ vaultwarden_trusted_proxies }}"
-    nginx_real_ip_header: "{{ vaultwarden_real_ip_header }}"
 
 # Automated encrypted S3 SQLite backups
 

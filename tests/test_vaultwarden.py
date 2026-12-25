@@ -15,7 +15,6 @@ from pathlib import Path
 from tests.ansible_test_helpers import (
     ProbeCase,
     assert_disabled_role_skips,
-    load_nginx_vhost_base_vars,
     load_yaml,
     make_jinja_env,
     parse_unit_sections,
@@ -187,21 +186,72 @@ class TestVaultwardenRole(unittest.TestCase):
         self.assertIn("ProtectProc=invisible", dropin)
 
     def test_vaultwarden_includes_shared_nginx_role(self) -> None:
+        defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+        for shared_key in (
+            "vaultwarden_certbot_enabled",
+            "vaultwarden_certbot_email",
+            "vaultwarden_certbot_webroot",
+            "vaultwarden_allow_edge_only",
+            "vaultwarden_trusted_proxies",
+            "vaultwarden_real_ip_header",
+        ):
+            self.assertNotIn(shared_key, defaults)
+
         tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(tasks, list)
+        self.assertFalse(
+            any(
+                isinstance(t, dict)
+                and "ansible.builtin.set_fact" in t
+                and "_vaultwarden_public_host"
+                in t["ansible.builtin.set_fact"]
+                for t in tasks
+            )
+        )
         includes = [
-            t
-            for t in tasks
+            (i, t)
+            for i, t in enumerate(tasks)
             if isinstance(t, dict) and "ansible.builtin.include_role" in t
         ]
         self.assertEqual(
-            [t["ansible.builtin.include_role"] for t in includes],
+            [t["ansible.builtin.include_role"] for _, t in includes],
             [
+                {"name": "nginx", "tasks_from": "service_vhost.yml"},
                 {"name": "nginx", "tasks_from": "base.yml"},
-                {"name": "nginx", "tasks_from": "vhost.yml"},
+                {"name": "nginx", "tasks_from": "service_vhost.yml"},
             ],
         )
-        self.assertNotIn("vars", includes[0])
+        preflight_idx, preflight_include = includes[0]
+        self.assertIs(
+            preflight_include["vars"].get("nginx_service_validate_only"),
+            True,
+        )
+        first_mutating_idx = next(
+            i
+            for i, t in enumerate(tasks)
+            if isinstance(t, dict)
+            and any(
+                mod in t
+                for mod in (
+                    "ansible.builtin.file",
+                    "ansible.builtin.template",
+                    "ansible.builtin.copy",
+                    "ansible.builtin.systemd_service",
+                )
+            )
+        )
+        self.assertLess(preflight_idx, first_mutating_idx)
+        _, base_include = includes[1]
+        self.assertNotIn("vars", base_include)
+        _, vhost_include = includes[2]
+        self.assertNotIn("nginx_service_validate_only", vhost_include["vars"])
+        self.assertEqual(
+            vhost_include["vars"]["nginx_service_prefix"], "vaultwarden"
+        )
+        self.assertEqual(
+            vhost_include["vars"]["nginx_service_vhost_name"], "vaultwarden"
+        )
 
     def test_backup_script_help_and_validation_errors(self) -> None:
         help_res = subprocess.run(
@@ -602,21 +652,26 @@ class TestVaultwardenRole(unittest.TestCase):
             "{{ (vaultwarden_subpath | length > 0) | bool }}",
         )
 
-        assert_task = cfg_tasks[0]
-        base_vars = {
-            "vaultwarden_domain": "https://vault.example.com",
-            "vaultwarden_origin_domain": "origin.example.com",
-            "vaultwarden_subpath": "",
-            "vaultwarden_certbot_enabled": True,
-            "vaultwarden_certbot_email": "ops@example.com",
-            "vaultwarden_web_vault_folder": (
-                "/usr/share/webapps/vaultwarden-web"
-            ),
-            "vaultwarden_extra_env": {"SMTP_PORT": "587"},
-            "vaultwarden_rocket_address": "127.0.0.1",
-            "vaultwarden_rocket_port": 8000,
-            "vaultwarden_icon_redirect_code": 302,
-        }
+        preflight_tasks = [cfg_tasks[0], cfg_tasks[1]]
+        defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+        base_vars = dict(defaults)
+        base_vars.update(
+            {
+                "vaultwarden_domain": "https://vault.example.com",
+                "vaultwarden_origin_domain": "origin.example.com",
+                "vaultwarden_subpath": "",
+                "vaultwarden_certbot_enabled": True,
+                "vaultwarden_certbot_email": "ops@example.com",
+                "vaultwarden_web_vault_folder": (
+                    "/usr/share/webapps/vaultwarden-web"
+                ),
+                "vaultwarden_extra_env": {"SMTP_PORT": "587"},
+                "vaultwarden_rocket_address": "127.0.0.1",
+                "vaultwarden_rocket_port": 8000,
+                "vaultwarden_icon_redirect_code": 302,
+            }
+        )
         cases = (
             ProbeCase("valid_default", {}, expect_pass=True),
             ProbeCase(
@@ -653,7 +708,7 @@ class TestVaultwardenRole(unittest.TestCase):
                 "leading_dash_origin_rejected",
                 {"vaultwarden_origin_domain": "-bad.example.com"},
                 expect_pass=False,
-                expected_errors=("Invalid vaultwarden_origin_domain",),
+                expected_errors=("Invalid nginx_cert_domain",),
             ),
             ProbeCase(
                 "mismatched_subpath_rejected",
@@ -695,11 +750,31 @@ class TestVaultwardenRole(unittest.TestCase):
                 "empty_certbot_email_rejected",
                 {"vaultwarden_certbot_email": ""},
                 expect_pass=False,
-                expected_errors=(
-                    "Invalid vaultwarden_certbot_email: required when "
-                    "vaultwarden_certbot_enabled is true, must contain no "
-                    "whitespace, and must not start with '-'.",
-                ),
+                expected_errors=("Invalid nginx_certbot_email",),
+            ),
+            ProbeCase(
+                "bad_certbot_webroot_rejected_before_mutation",
+                {"vaultwarden_certbot_webroot": "/var/lib/../etc"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_certbot_webroot",),
+            ),
+            ProbeCase(
+                "bad_client_max_body_size_rejected_before_mutation",
+                {"vaultwarden_client_max_body_size": "525MB"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_client_max_body_size",),
+            ),
+            ProbeCase(
+                "bad_trusted_proxies_rejected_before_mutation",
+                {"vaultwarden_trusted_proxies": ["999.999.999.999/999"]},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_trusted_proxies",),
+            ),
+            ProbeCase(
+                "bad_real_ip_header_rejected_before_mutation",
+                {"vaultwarden_real_ip_header": "Bad Header"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_real_ip_header",),
             ),
             ProbeCase(
                 "bracketed_ipv6_loopback_rejected",
@@ -731,55 +806,42 @@ class TestVaultwardenRole(unittest.TestCase):
         )
         run_assertion_probe_batch(
             self,
-            tasks=[assert_task],
+            tasks=preflight_tasks,
             base_vars=base_vars,
             cases=cases,
         )
 
     def test_configure_public_host_extraction_and_vhost_compat(self) -> None:
         cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
-        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
         assert isinstance(cfg_tasks, list)
-        assert isinstance(vhost_tasks, list)
-        derive_task = next(
-            t
-            for t in cfg_tasks
-            if isinstance(t, dict)
-            and t.get("name")
-            == "Derive public hostname from vaultwarden_domain"
-        )
-        vhost_assert_task = vhost_tasks[0]
-        base_vars = load_nginx_vhost_base_vars(
+        preflight_task = cfg_tasks[1]
+        defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+        base_vars = dict(defaults)
+        base_vars.update(
             {
                 "vaultwarden_origin_domain": "origin.example.com",
-                "nginx_vhost_name": "vaultwarden",
-                "nginx_cert_domain": "origin.example.com",
-                "nginx_server_names": (
-                    "{{ [vaultwarden_origin_domain, "
-                    "_vaultwarden_public_host] | unique }}"
-                ),
-                "nginx_client_max_body_size": "525M",
-                "nginx_upstream": "http://127.0.0.1:8000",
+                "vaultwarden_certbot_enabled": False,
             }
         )
         tasks = [
-            derive_task,
+            preflight_task,
             {
-                "name": "Verify extracted hostname",
+                "name": "Verify extracted server_names",
                 "ansible.builtin.assert": {
                     "that": [
-                        "_vaultwarden_public_host == 'vault.example.com'"
+                        "_nginx_service_vhost.nginx_server_names "
+                        "== ['origin.example.com', 'vault.example.com']"
                     ]
                 },
             },
-            vhost_assert_task,
         ]
         cases = (
             ProbeCase(
                 "root_domain",
                 {
                     "vaultwarden_domain": "https://vault.example.com",
-                    "nginx_subpath": "",
+                    "vaultwarden_subpath": "",
                 },
                 expect_pass=True,
             ),
@@ -789,7 +851,7 @@ class TestVaultwardenRole(unittest.TestCase):
                     "vaultwarden_domain": (
                         "https://vault.example.com:8443/secret"
                     ),
-                    "nginx_subpath": "/secret",
+                    "vaultwarden_subpath": "/secret",
                 },
                 expect_pass=True,
             ),
@@ -805,41 +867,30 @@ class TestVaultwardenRole(unittest.TestCase):
         self,
     ) -> None:
         cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
-        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
         assert isinstance(cfg_tasks, list)
-        assert isinstance(vhost_tasks, list)
-        vhost_include = next(
-            t
-            for t in cfg_tasks
-            if isinstance(t, dict)
-            and t.get("ansible.builtin.include_role")
-            == {"name": "nginx", "tasks_from": "vhost.yml"}
-        )
-        upstream_expr = vhost_include["vars"]["nginx_upstream"]
-        vhost_assert_task = vhost_tasks[0]
-        base_vars = load_nginx_vhost_base_vars(
+        preflight_task = cfg_tasks[1]
+        defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+        base_vars = dict(defaults)
+        base_vars.update(
             {
+                "vaultwarden_domain": "https://vault.example.com",
+                "vaultwarden_origin_domain": "origin.example.com",
+                "vaultwarden_certbot_enabled": False,
                 "vaultwarden_rocket_port": 8000,
-                "nginx_vhost_name": "vaultwarden",
-                "nginx_cert_domain": "origin.example.com",
-                "nginx_server_names": ["origin.example.com"],
-                "nginx_client_max_body_size": "525M",
             }
         )
         tasks = [
-            {
-                "name": "Compute Vaultwarden nginx_upstream",
-                "ansible.builtin.set_fact": {
-                    "nginx_upstream": upstream_expr,
-                },
-            },
+            preflight_task,
             {
                 "name": "Verify formatted nginx_upstream",
                 "ansible.builtin.assert": {
-                    "that": ["nginx_upstream == expected_upstream"]
+                    "that": [
+                        "_nginx_service_vhost.nginx_upstream "
+                        "== expected_upstream"
+                    ]
                 },
             },
-            vhost_assert_task,
         ]
         cases = (
             ProbeCase(

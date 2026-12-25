@@ -30,6 +30,13 @@ _ENV_KEY_RE = re.compile(r"\A[A-Z_][A-Z0-9_]*\Z", re.ASCII)
 _CERTBOT_EMAIL_RE = re.compile(r"\A[^-\s][^\s]*\Z")
 _HTTPS_NO_WS_RE = re.compile(r"\Ahttps://[^\s]+\Z")
 _UPSTREAM_PATH_RE = re.compile(r"\A/[A-Za-z0-9._~/-]*\Z", re.ASCII)
+_NGINX_VHOST_NAME_RE = re.compile(r"\A[a-z0-9][a-z0-9-]*\Z", re.ASCII)
+_NGINX_CLIENT_MAX_BODY_SIZE_RE = re.compile(
+    r"\A[0-9]+[kKmMgG]?\Z",
+    re.ASCII,
+)
+_NGINX_REAL_IP_HEADER_RE = re.compile(r"\A[A-Za-z0-9-]+\Z", re.ASCII)
+_NGINX_PROXY_READ_TIMEOUT_RE = re.compile(r"\A[0-9]+[smhd]?\Z", re.ASCII)
 _HTTP_REDIRECT_CODES = frozenset({301, 302, 307, 308})
 
 
@@ -276,6 +283,52 @@ def is_nginx_location_path(value: object, allow_empty: bool = True) -> bool:
     return bool(_LOCATION_PATH_RE.match(value)) and ".." not in value.split("/")
 
 
+def is_nginx_vhost_name(value: object) -> bool:
+    """Return True if *value* is a lowercase alphanumeric/hyphen vhost slug."""
+    return isinstance(value, str) and bool(_NGINX_VHOST_NAME_RE.match(value))
+
+
+def is_nginx_client_max_body_size(value: object) -> bool:
+    """Return True if *value* is a valid NGINX client_max_body_size token."""
+    return isinstance(value, str) and bool(
+        _NGINX_CLIENT_MAX_BODY_SIZE_RE.match(value)
+    )
+
+
+def is_nginx_real_ip_header(value: object) -> bool:
+    """Return True if *value* is a valid NGINX real_ip_header token."""
+    return isinstance(value, str) and bool(
+        _NGINX_REAL_IP_HEADER_RE.match(value)
+    )
+
+
+def is_nginx_proxy_read_timeout(
+    value: object,
+    allow_empty: bool = True,
+) -> bool:
+    """Return True for empty, non-negative int, or [0-9]+[smhd]? timeout."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value >= 0
+    if isinstance(value, str):
+        if value == "":
+            return allow_empty
+        return bool(_NGINX_PROXY_READ_TIMEOUT_RE.match(value))
+    return False
+
+
+def is_nginx_upstream_keepalive(value: object) -> bool:
+    """Return True for a non-negative integer or digit-only keepalive count."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value >= 0
+    if isinstance(value, str):
+        return bool(_ASCII_DIGITS_RE.match(value))
+    return False
+
+
 def is_env_map(value: object) -> bool:
     """Return True for a mapping with uppercase keys and single-line values."""
     if not isinstance(value, Mapping):
@@ -361,6 +414,11 @@ class TestModule:
             "pm_gcm_dns_domain": is_gcm_dns_domain,
             "pm_subpath": is_subpath,
             "pm_nginx_location_path": is_nginx_location_path,
+            "pm_nginx_vhost_name": is_nginx_vhost_name,
+            "pm_nginx_client_max_body_size": is_nginx_client_max_body_size,
+            "pm_nginx_real_ip_header": is_nginx_real_ip_header,
+            "pm_nginx_proxy_read_timeout": is_nginx_proxy_read_timeout,
+            "pm_nginx_upstream_keepalive": is_nginx_upstream_keepalive,
             "pm_env_map": is_env_map,
             "pm_http_redirect_code": is_http_redirect_code,
             "pm_sequence": is_sequence,

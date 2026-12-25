@@ -10,18 +10,6 @@
       fail_msg: >-
         Invalid gcm_control_domain: must be an https:// URL with a valid
         hostname.
-    - name: gcm_control_origin_domain
-      ok: "{{ gcm_control_origin_domain is pm_hostname }}"
-      fail_msg: >-
-        Invalid gcm_control_origin_domain: must be a valid hostname.
-    - name: gcm_control_certbot_email
-      ok: >-
-        {{ (not (gcm_control_certbot_enabled | bool))
-           or (gcm_control_certbot_email is pm_certbot_email) }}
-      fail_msg: >-
-        Invalid gcm_control_certbot_email: required when
-        gcm_control_certbot_enabled is true, must contain no whitespace, and
-        must not start with '-'.
     - name: gcm_control_socket_path
       ok: >-
         {{ gcm_control_socket_path is pm_abs_path(allow_trailing_slash=false) }}
@@ -47,6 +35,18 @@
         0 and 65535 (not a boolean).
   loop_control:
     label: "{{ item.name }}"
+
+- name: Validate gcm-control NGINX vhost parameters
+  ansible.builtin.include_role:
+    name: nginx
+    tasks_from: service_vhost.yml
+  vars:
+    nginx_service_prefix: gcm_control
+    nginx_service_vhost_name: gcm-control
+    nginx_service_upstream: "http://unix:{{ gcm_control_socket_path }}"
+    nginx_service_location_path: /v1/
+    nginx_service_proxy_buffering: false
+    nginx_service_validate_only: true
 
 - name: Ensure /etc/gcm-control directory exists
   ansible.builtin.file:
@@ -80,11 +80,6 @@
     mode: '0600'
   notify: Restart gcm-control
 
-- name: Derive public hostname from gcm_control_domain
-  ansible.builtin.set_fact:
-    _gcm_control_public_host: >-
-      {{ gcm_control_domain | ansible.builtin.urlsplit('hostname') }}
-
 - name: Configure shared NGINX base
   ansible.builtin.include_role:
     name: nginx
@@ -100,23 +95,14 @@
 - name: Configure gcm-control NGINX virtual host
   ansible.builtin.include_role:
     name: nginx
-    tasks_from: vhost.yml
+    tasks_from: service_vhost.yml
   vars:
-    nginx_vhost_name: gcm-control
-    nginx_cert_domain: "{{ gcm_control_origin_domain }}"
-    nginx_server_names: >-
-      {{ [gcm_control_origin_domain, _gcm_control_public_host] | unique }}
-    nginx_upstream: "http://unix:{{ gcm_control_socket_path }}"
-    nginx_location_path: /v1/
-    nginx_certbot_enabled: "{{ gcm_control_certbot_enabled }}"
-    nginx_certbot_email: "{{ gcm_control_certbot_email }}"
-    nginx_certbot_webroot: "{{ gcm_control_certbot_webroot }}"
-    nginx_client_max_body_size: "{{ gcm_control_client_max_body_size }}"
-    nginx_proxy_buffering: false
-    nginx_allow_edge_only: "{{ gcm_control_allow_edge_only }}"
-    nginx_trusted_proxies: "{{ gcm_control_trusted_proxies }}"
-    nginx_real_ip_header: "{{ gcm_control_real_ip_header }}"
-    nginx_restart_needed: >-
+    nginx_service_prefix: gcm_control
+    nginx_service_vhost_name: gcm-control
+    nginx_service_upstream: "http://unix:{{ gcm_control_socket_path }}"
+    nginx_service_location_path: /v1/
+    nginx_service_proxy_buffering: false
+    nginx_service_restart_needed: >-
       {{ (_nginx_gcm_group | default({})).changed | default(false) }}
 
 - name: Schedule nginx restart for gcm-control group  # noqa: no-handler

@@ -2,7 +2,9 @@
 # Defaults for shared reverse-proxy and Certbot role (roles/nginx).
 #
 # Include roles/nginx/tasks/base.yml once per host, and roles/nginx/tasks/
-# vhost.yml once per service vhost.
+# vhost.yml (or service_vhost.yml) once per service vhost. Caller roles can
+# include validate_vhost.yml or service_vhost.yml with
+# nginx_service_validate_only: true for fail-fast preflight validation.
 #
 # Required inputs for vhost.yml:
 #   nginx_vhost_name: unique lowercase slug for /etc/nginx/conf.d/<name>.conf
@@ -43,6 +45,7 @@
 #                         NGINX starts or restarts during ACME bootstrap so
 #                         callers can skip a duplicate Restart nginx handler
 nginx_certbot_enabled: true
+nginx_certbot_email: ""
 nginx_certbot_webroot: /var/lib/certbot/webroot
 nginx_client_max_body_size: 10M
 nginx_trusted_proxies: []
