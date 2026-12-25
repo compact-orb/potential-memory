@@ -320,10 +320,96 @@ class TestCiWorkflow(unittest.TestCase):
                 self.assertNotIn("check_overlay_allowlist.py", run_cmd)
             step_with = step.get("with")
             if isinstance(step_with, dict):
-                self.assertNotEqual(
+                self.assertNotIn(
                     step_with.get("repository"),
-                    "compact-orb/fluffy-couscous",
+                    (
+                        "compact-orb/fluffy-couscous",
+                        "compact-orb/solid-octo-couscous",
+                    ),
                 )
+
+    def test_ansible_pull_parity_job_is_isolated_and_checks_shared_files(
+        self,
+    ) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict)
+        parity_job = jobs.get("ansible-pull-parity")
+        self.assertIsInstance(parity_job, dict)
+        assert isinstance(parity_job, dict)
+
+        self.assertEqual(parity_job.get("timeout-minutes"), 10)
+        self.assertEqual(
+            parity_job.get("continue-on-error"),
+            "${{ github.event_name == 'pull_request' }}",
+        )
+        self.assertNotIn("if", parity_job)
+
+        steps = parity_job.get("steps")
+        self.assertIsInstance(steps, list)
+        assert isinstance(steps, list)
+
+        self_checkout_idx = -1
+        cross_checkout_idx = -1
+        parity_idx = -1
+        cross_checkout_step: dict[object, object] | None = None
+        parity_step: dict[object, object] | None = None
+        parity_cmd = ""
+
+        for idx, step in enumerate(steps):
+            if not isinstance(step, dict):
+                continue
+            step_with = step.get("with")
+            if step.get("uses") == "actions/checkout@v7":
+                if (
+                    isinstance(step_with, dict)
+                    and step_with.get("repository")
+                    == "compact-orb/solid-octo-couscous"
+                ):
+                    cross_checkout_idx = idx
+                    cross_checkout_step = step
+                else:
+                    self_checkout_idx = idx
+            run_cmd = step.get("run")
+            if isinstance(run_cmd, str) and "diff -u" in run_cmd:
+                parity_idx = idx
+                parity_step = step
+                parity_cmd = run_cmd
+
+        self.assertGreaterEqual(self_checkout_idx, 0)
+        self.assertIsNotNone(cross_checkout_step)
+        assert cross_checkout_step is not None
+        step_with = cross_checkout_step.get("with")
+        assert isinstance(step_with, dict)
+        self.assertEqual(step_with.get("fetch-depth"), 1)
+        self.assertIs(step_with.get("persist-credentials"), False)
+        checkout_path = step_with.get("path")
+        self.assertEqual(checkout_path, "solid-octo-couscous")
+
+        self.assertGreater(cross_checkout_idx, self_checkout_idx)
+        self.assertGreater(parity_idx, cross_checkout_idx)
+
+        self.assertIsNotNone(parity_step)
+        assert parity_step is not None
+        parity_env = parity_step.get("env")
+        self.assertIsInstance(parity_env, dict)
+        assert isinstance(parity_env, dict)
+        self.assertEqual(
+            parity_env.get("EVENT_NAME"),
+            "${{ github.event_name }}",
+        )
+
+        for shared_file in (
+            "repo.asc",
+            "github.asc",
+            "ansible-pull-check.sh",
+            "verified-ansible-pull",
+        ):
+            self.assertIn(shared_file, parity_cmd)
+        self.assertIn(
+            f"{checkout_path}/roles/ansible_pull/files/",
+            parity_cmd,
+        )
 
     def test_overlay_drift_job_is_isolated_and_uses_canonical_script(
         self,
