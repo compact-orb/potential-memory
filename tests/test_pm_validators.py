@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""Direct unit tests for test_plugins/pm_validators.py."""
+
+from __future__ import annotations
+
+import unittest
+
+from test_plugins import pm_validators as pv
+
+
+class TestPmValidators(unittest.TestCase):
+    """Exhaustive unit tests for centralized Ansible test plugin validators."""
+
+    def test_plugin_exports_expected_jinja_tests(self) -> None:
+        exported = pv.TestModule().tests()
+        expected_names = {
+            "pm_hostname",
+            "pm_bare_host_or_ip",
+            "pm_ip_or_cidr",
+            "pm_cidr",
+            "pm_port",
+            "pm_abs_path",
+            "pm_certbot_email",
+            "pm_https_url",
+            "pm_https_origin_url",
+            "pm_nginx_upstream",
+            "pm_gcm_dns_upstream",
+            "pm_sequence",
+            "pm_list_of",
+        }
+        self.assertEqual(set(exported.keys()), expected_names)
+        for name, fn in exported.items():
+            self.assertTrue(callable(fn), msg=f"{name} must be callable")
+
+    def test_is_hostname(self) -> None:
+        valid = (
+            "a",
+            "localhost",
+            "origin.example.com",
+            "vault-backend.internal",
+            "127.0.0.1",
+            "123.example.com",
+            ("a" * 63 + ".") * 3 + "a" * 61,
+        )
+        for val in valid:
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_hostname(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            123,
+            "-bad.example.com",
+            "bad-.example.com",
+            "a..b",
+            "...",
+            "a.-b.com",
+            "999.999.999.999",
+            "1.2.3",
+            "host:8000",
+            "bad host",
+            "bad\nhost",
+            "::1",
+            ("a" * 63 + ".") * 3 + "a" * 62,
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_hostname(val))
+
+    def test_is_bare_host_or_ip(self) -> None:
+        valid = (
+            "localhost",
+            "vault-backend.internal",
+            "127.0.0.1",
+            "::1",
+            "::",
+            "2001:db8::",
+            "2001:db8::1",
+            "::ffff:127.0.0.1",
+            "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+        )
+        for val in valid:
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_bare_host_or_ip(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            127,
+            "-bad.host",
+            "127.0.0.1\nEVIL=1",
+            "127.0.0.1/path",
+            "127.0.0.1:8000",
+            "localhost:8000",
+            "999.999.999.999",
+            "...",
+            "[::1]",
+            "[2001:db8::1]",
+            ":::",
+            "2001:db8:::1",
+            "2001:db8::1::2",
+            "2001:db8:g::1",
+            "1:2:3:4:5:6:7:8:9",
+            "::ffff:999.0.0.1",
+            "fe80::1%eth0",
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_bare_host_or_ip(val))
+
+    def test_is_ip_or_cidr_and_strict_cidr(self) -> None:
+        valid_ips = ("127.0.0.1", "203.0.113.10", "::1", "2001:db8::1")
+        valid_cidrs = (
+            "10.0.0.0/8",
+            "10.0.0.1/24",
+            "127.0.0.1/32",
+            "2001:db8::/32",
+            "::1/128",
+        )
+        for val in valid_ips:
+            with self.subTest(ip=val):
+                self.assertTrue(pv.is_ip_or_cidr(val))
+                self.assertFalse(pv.is_cidr(val))
+        for val in valid_cidrs:
+            with self.subTest(cidr=val):
+                self.assertTrue(pv.is_ip_or_cidr(val))
+                self.assertTrue(pv.is_cidr(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            12345,
+            True,
+            "...",
+            "999.999.999.999",
+            "999.999.999.999/999",
+            "10.0.0.0/33",
+            ":::::/129",
+            "2001:db8::/129",
+            "127.0.0.1/255.255.255.0",
+            "fe80::1%eth0",
+            "fe80::1%eth0/64",
+            "203.0.113.10; bad",
+            " 127.0.0.1/32",
+            "127.0.0.1/-1",
+            "/24",
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_ip_or_cidr(val))
+                self.assertFalse(pv.is_cidr(val))
+
+    def test_is_port(self) -> None:
+        for val in (1, 80, 8000, 65535, "1", "8000", "65535"):
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_port(val))
+        self.assertFalse(pv.is_port(0))
+        self.assertFalse(pv.is_port("0"))
+        self.assertTrue(pv.is_port(0, min_port=0))
+        self.assertTrue(pv.is_port("0", min_port=0))
+        self.assertTrue(pv.is_port(65535, min_port=0))
+
+        invalid: tuple[object, ...] = (
+            True,
+            False,
+            -1,
+            "-1",
+            65536,
+            "65536",
+            8000.5,
+            8000.0,
+            "8000a",
+            " 80",
+            "+80",
+            "",
+            None,
+            [80],
+            {"port": 80},
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_port(val))
+                self.assertFalse(pv.is_port(val, min_port=0))
+
+    def test_is_abs_path(self) -> None:
+        self.assertTrue(pv.is_abs_path("/var/lib/certbot/webroot"))
+        self.assertTrue(pv.is_abs_path("/opt/vw-web/dist/"))
+        self.assertFalse(
+            pv.is_abs_path("/run/gcm-control/", allow_trailing_slash=False)
+        )
+        self.assertTrue(
+            pv.is_abs_path(
+                "/run/gcm-control/control.sock", allow_trailing_slash=False
+            )
+        )
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            123,
+            "/",
+            "relative/path",
+            "/var/lib/../etc",
+            "/..",
+            "/var/lib/web root",
+            "/usr/share/bad;path",
+            "/var/lib/webroot\n",
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_abs_path(val))
+                self.assertFalse(
+                    pv.is_abs_path(val, allow_trailing_slash=False)
+                )
+
+    def test_is_certbot_email(self) -> None:
+        self.assertTrue(pv.is_certbot_email("ops@example.com"))
+        for val in ("", None, 123, "-bad@example.com", "a b@example.com", " "):
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_certbot_email(val))
+
+    def test_is_https_url_and_origin_url(self) -> None:
+        for val in (
+            "https://vault.example.com",
+            "https://vault.example.com/",
+            "https://vault.example.com:8443",
+        ):
+            with self.subTest(origin=val):
+                self.assertTrue(pv.is_https_url(val))
+                self.assertTrue(pv.is_https_origin_url(val))
+
+        non_origin = (
+            "https://vault.example.com:8443/secret",
+            "https://mail.example.com/sub",
+            "https://mail.example.com?a=1",
+            "https://mail.example.com#frag",
+        )
+        for val in non_origin:
+            with self.subTest(non_origin=val):
+                self.assertTrue(pv.is_https_url(val))
+                self.assertFalse(pv.is_https_origin_url(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            123,
+            "http://vault.example.com",
+            "https://",
+            "https://-bad.example.com",
+            "https://vault.example.com:0",
+            "https://vault.example.com:65536",
+            "https://vault.example.com:",
+            "https://user:pass@vault.example.com",
+            "https://vault.example.com/a b",
+            "https://999.999.999.999",
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_https_url(val))
+                self.assertFalse(pv.is_https_origin_url(val))
+
+    def test_is_nginx_upstream(self) -> None:
+        valid = (
+            "http://127.0.0.1:8000",
+            "http://127.0.0.1:9000/mcp",
+            "https://backend.internal",
+            "https://backend.internal:8443/api",
+            "http://[::1]:8000",
+            "http://[::]:8000",
+            "http://[2001:db8::]:8000",
+            "http://[2001:db8::1]:8000",
+            "http://[::ffff:127.0.0.1]:8000/mcp",
+            "https://[2001:db8::1]",
+            "https://[2001:db8::1]:8443/api",
+            "http://unix:/run/gcm-control/control.sock",
+        )
+        for val in valid:
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_nginx_upstream(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            123,
+            "no-scheme",
+            "ftp://127.0.0.1:21",
+            "http://",
+            "http://2001:db8::1:8000",
+            "http://::1:8000",
+            "http://2001:db8::1",
+            "https://::1",
+            "http://[::1",
+            "http://[]",
+            "http://[2001:db8:::1]:8000",
+            "http://[2001:db8::1::2]:8000",
+            "http://[127.0.0.1]:8000",
+            "http://[fe80::1%eth0]:8000",
+            "http://[::1]:0",
+            "http://[::1]:65536",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://999.999.999.999:8000",
+            "http://127.0.0.1:8000/bad;path",
+            "http://unix:relative.sock",
+            "http://unix:/run/../bad.sock",
+            "http://unix:/run/dir/",
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_nginx_upstream(val))
+
+    def test_is_gcm_dns_upstream(self) -> None:
+        valid = (
+            "1.1.1.1@1#a.example.com",
+            "162.159.36.5@853#uzy7bzhftf.cloudflare-gateway.com",
+            "2606:4700:54::a29f:2407@65535#b.example.com",
+            "[2606:4700:54::a29f:2407]@853#c.example.com",
+        )
+        for val in valid:
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_gcm_dns_upstream(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            123,
+            "[[[:::@853#dns.example",
+            "999.999.999.999@853#dns.example",
+            ":::::@853#dns.example",
+            "...@853#dns.example",
+            "[1.1.1.1]@853#a.com",
+            "fe80::1%eth0@853#a.com",
+            "1.1.1.1@0#a.com",
+            "1.1.1.1@0853#a.com",
+            "1.1.1.1@65536#a.com",
+            "1.1.1.1@853",
+            "1.1.1.1@853#",
+            "1.1.1.1@853#-bad.com",
+            "1.1.1.1@853#" + "a" * 250,
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_gcm_dns_upstream(val))
+
+    def test_is_sequence_and_is_list_of(self) -> None:
+        self.assertTrue(pv.is_sequence([]))
+        self.assertTrue(pv.is_sequence(["a"]))
+        self.assertFalse(pv.is_sequence([], allow_empty=False))
+        for bad in ("string", b"bytes", {"a": 1}, {}, 123, None, True):
+            with self.subTest(bad_seq=bad):
+                self.assertFalse(pv.is_sequence(bad))
+                self.assertFalse(pv.is_list_of(bad, "hostname"))
+
+        self.assertTrue(
+            pv.is_list_of(["origin.example.com"], "hostname", allow_empty=False)
+        )
+        self.assertFalse(pv.is_list_of([], "hostname", allow_empty=False))
+        self.assertFalse(pv.is_list_of([123], "hostname"))
+        self.assertTrue(
+            pv.is_list_of(["10.0.0.0/8", "192.0.2.1"], "ip_or_cidr")
+        )
+        self.assertFalse(pv.is_list_of(["999.999.999.999/999"], "ip_or_cidr"))
+        self.assertTrue(pv.is_list_of(["127.0.0.1/32"], "cidr"))
+        self.assertFalse(pv.is_list_of(["127.0.0.1"], "cidr"))
+        self.assertFalse(pv.is_list_of({"127.0.0.1/32": 1}, "cidr"))
+        with self.assertRaises(ValueError):
+            pv.is_list_of(["a"], "unknown_validator")
+
+
+if __name__ == "__main__":
+    unittest.main()

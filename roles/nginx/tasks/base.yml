@@ -6,22 +6,12 @@
     fail_msg: "{{ item.fail_msg }}"
   loop:
     - name: nginx_firewall_extra_cidrs
-      ok: >-
-        {{ nginx_firewall_extra_cidrs is sequence
-           and nginx_firewall_extra_cidrs is not string
-           and nginx_firewall_extra_cidrs is not mapping
-           and (nginx_firewall_extra_cidrs
-                | select('string')
-                | select('match', '^[0-9A-Fa-f:.]+(/[0-9]{1,3})?\Z')
-                | list | length == (nginx_firewall_extra_cidrs | length)) }}
+      ok: "{{ nginx_firewall_extra_cidrs is pm_list_of('ip_or_cidr') }}"
       fail_msg: >-
         Invalid nginx_firewall_extra_cidrs: must be a list of valid IPv4/IPv6
         addresses or CIDRs.
     - name: nginx_certbot_webroot
-      ok: >-
-        {{ nginx_certbot_webroot is string
-           and (nginx_certbot_webroot is match('^/[A-Za-z0-9._/-]+\Z'))
-           and ('..' not in nginx_certbot_webroot.split('/')) }}
+      ok: "{{ nginx_certbot_webroot is pm_abs_path }}"
       fail_msg: >-
         Invalid nginx_certbot_webroot: must be an absolute path
         ([A-Za-z0-9._/-]+) without '..' segments.

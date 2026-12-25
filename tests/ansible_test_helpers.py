@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -15,6 +16,9 @@ from pathlib import Path
 
 import jinja2
 import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TEST_PLUGINS_DIR = REPO_ROOT / "test_plugins"
 
 
 @dataclass(frozen=True)
@@ -253,12 +257,21 @@ def run_assertion_probe_batch(
             yaml.safe_dump(plays, sort_keys=False), encoding="utf-8"
         )
 
+        env = dict(os.environ)
+        existing_plugins = env.get("ANSIBLE_TEST_PLUGINS", "")
+        env["ANSIBLE_TEST_PLUGINS"] = (
+            f"{TEST_PLUGINS_DIR}:{existing_plugins}"
+            if existing_plugins
+            else str(TEST_PLUGINS_DIR)
+        )
+
         res = subprocess.run(
             [
                 "ansible-playbook",
                 f"--inventory={inventory_path}",
                 str(playbook_path),
             ],
+            env=env,
             capture_output=True,
             text=True,
             check=False,
