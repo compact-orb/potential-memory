@@ -183,12 +183,12 @@ def is_nginx_upstream(value: object) -> bool:
     if not isinstance(value, str):
         return False
     if value.startswith("http://unix:"):
-        sock_path = value[len("http://unix:") :]
+        sock_path = value[len("http://unix:"):]
         return is_abs_path(sock_path, allow_trailing_slash=False)
     if value.startswith("http://"):
-        rest = value[len("http://") :]
+        rest = value[len("http://"):]
     elif value.startswith("https://"):
-        rest = value[len("https://") :]
+        rest = value[len("https://"):]
     else:
         return False
 

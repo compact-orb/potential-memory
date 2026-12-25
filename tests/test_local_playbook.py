@@ -227,7 +227,8 @@ class TestLocalPlaybookOverrides(unittest.TestCase):
         assert isinstance(defaults, dict)
         expected = defaults["sudo_ssh_authorized_keys"]
 
-        for args in ([], ["--check", "--diff"]):
+        arg_sets: tuple[list[str], ...] = ([], ["--check", "--diff"])
+        for args in arg_sets:
             with self.subTest(args=args):
                 res, keys, after = self._run_override_probe(None, args)
                 self.assertEqual(
@@ -241,7 +242,7 @@ class TestLocalPlaybookOverrides(unittest.TestCase):
     def test_present_local_vars_overrides_defaults_and_in_check_mode(
         self,
     ) -> None:
-        cases = (
+        cases: tuple[tuple[str, list[str]], ...] = (
             ("---\nsudo_ssh_authorized_keys: []\n", []),
             (
                 "---\nsudo_ssh_authorized_keys:\n"
@@ -249,8 +250,9 @@ class TestLocalPlaybookOverrides(unittest.TestCase):
                 ["ssh-ed25519 AAAA_LOCAL_OVERRIDE op@host"],
             ),
         )
+        arg_sets: tuple[list[str], ...] = ([], ["--check", "--diff"])
         for content, expected in cases:
-            for args in ([], ["--check", "--diff"]):
+            for args in arg_sets:
                 with self.subTest(expected=expected, args=args):
                     res, keys, after = self._run_override_probe(content, args)
                     self.assertEqual(

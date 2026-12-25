@@ -209,6 +209,42 @@ class TestCiWorkflow(unittest.TestCase):
                 )
         self.assertGreater(apt_install_steps, 0)
 
+    def test_apt_steps_declare_python_lint_packages(self) -> None:
+        workflow = _load_ci_workflow()
+        jobs = workflow.get("jobs")
+        self.assertIsInstance(jobs, dict)
+        assert isinstance(jobs, dict)
+
+        ci_job = jobs.get("ci")
+        self.assertIsInstance(ci_job, dict)
+        assert isinstance(ci_job, dict)
+        steps = ci_job.get("steps", [])
+        self.assertIsInstance(steps, list)
+        assert isinstance(steps, list)
+
+        required_packages = (
+            "flake8",
+            "mypy",
+        )
+        apt_install_steps = 0
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            run_cmd = step.get("run")
+            if (
+                not isinstance(run_cmd, str)
+                or "apt-get install" not in run_cmd
+            ):
+                continue
+            apt_install_steps += 1
+            for pkg in required_packages:
+                self.assertIn(
+                    pkg,
+                    run_cmd,
+                    msg=f"Job ci apt-get step must declare {pkg}",
+                )
+        self.assertGreater(apt_install_steps, 0)
+
     def test_unit_test_step_uses_lint_sh_tests_only(self) -> None:
         workflow = _load_ci_workflow()
         jobs = workflow.get("jobs")
@@ -911,6 +947,84 @@ class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
                 self.assertNotEqual(test_res.returncode, 0)
                 self.assertIn("python3-yaml", test_res.stderr)
                 self.assertIn("python3-jinja2", test_res.stderr)
+
+    def test_check_python_tests_rejects_unused_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            (tmp / "tests").mkdir()
+            (tmp / "roles").mkdir()
+            (tmp / "tests" / "test_unused.py").write_text(
+                "import os\n",
+                encoding="utf-8",
+            )
+            result = _run_lint_func("check_python_tests", tmp)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("F401", output)
+
+    def test_check_python_tests_rejects_type_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            (tmp / "tests").mkdir()
+            (tmp / "roles").mkdir()
+            (tmp / "tests" / "test_type_err.py").write_text(
+                'x: int = "not-an-int"\n',
+                encoding="utf-8",
+            )
+            result = _run_lint_func("check_python_tests", tmp)
+            cache_exists = (tmp / ".mypy_cache").exists()
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Incompatible types", output)
+        self.assertFalse(cache_exists)
+
+    def test_check_python_tests_clean_fixture_leaves_no_mypy_cache(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            (tmp / "tests").mkdir()
+            (tmp / "roles").mkdir()
+            (tmp / "tests" / "test_clean.py").write_text(
+                "x: int = 1\n",
+                encoding="utf-8",
+            )
+            result = _run_lint_func("check_python_tests", tmp)
+            cache_exists = (tmp / ".mypy_cache").exists()
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=f"stdout={result.stdout}\nstderr={result.stderr}",
+        )
+        self.assertFalse(cache_exists)
+
+    def test_check_python_tests_reports_missing_flake8_or_mypy(self) -> None:
+        bash_bin = shutil.which("bash")
+        self.assertIsNotNone(bash_bin)
+        assert bash_bin is not None
+        for missing_tool in ("flake8", "mypy"):
+            with self.subTest(missing_tool=missing_tool):
+                with tempfile.TemporaryDirectory() as tmp_str:
+                    tmp = Path(tmp_str)
+                    fake_bin = tmp / "bin"
+                    fake_bin.mkdir()
+                    (fake_bin / "bash").symlink_to(bash_bin)
+                    other_tool = (
+                        "mypy" if missing_tool == "flake8" else "flake8"
+                    )
+                    stub = fake_bin / other_tool
+                    stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+                    env = os.environ.copy()
+                    env["PATH"] = str(fake_bin)
+                    result = _run_lint_func(
+                        "check_python_tests",
+                        tmp,
+                        env=env,
+                    )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(missing_tool, result.stderr)
 
 
 if __name__ == "__main__":

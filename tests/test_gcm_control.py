@@ -278,5 +278,6 @@ class TestGcmControlRole(unittest.TestCase):
                     notified.update(extract_strings(task.get("notify")))
             self.assertNotIn("Reload systemd manager", notified)
 
+
 if __name__ == "__main__":
     unittest.main()

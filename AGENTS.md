@@ -46,8 +46,8 @@ Sibling checkouts may exist at `../<repo>`:
 ## Verification
 
 `./lint.sh` runs `bash -n`, `shellcheck`, 80-column checks on shell and Python
-files, workflow YAML validation, `systemd-analyze verify`, `yamllint`,
-`ansible-lint`, `ansible-playbook --syntax-check local.yml`, and
+files, `flake8`, `mypy`, workflow YAML validation, `systemd-analyze verify`,
+`yamllint`, `ansible-lint`, `ansible-playbook --syntax-check local.yml`, and
 `python3 -m unittest discover`.
 
 Before finishing any change that touches `roles/ansible_pull/files/`, verify

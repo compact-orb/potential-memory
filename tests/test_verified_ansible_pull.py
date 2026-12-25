@@ -137,6 +137,14 @@ def _create_git_repo(
 class TestVerifiedAnsiblePull(unittest.TestCase):
     """Tests for verified-ansible-pull helpers and commit verification."""
 
+    _cls_tmp: Path
+    trusted_home: Path
+    untrusted_home: Path
+    trusted_fpr: str
+    trusted_pub: Path
+    untrusted_fpr: str
+    untrusted_pub: Path
+
     @classmethod
     def setUpClass(cls) -> None:
         cls._cls_tmp = Path(tempfile.mkdtemp(prefix="vap-cls-"))
