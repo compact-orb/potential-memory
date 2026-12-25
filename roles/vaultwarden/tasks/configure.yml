@@ -96,12 +96,15 @@
     owner: root
     group: root
     mode: '0644'
-  notify:
-    - Reload systemd manager
-    - Restart vaultwarden
+  register: _vaultwarden_secrets_dropin
+  notify: Restart vaultwarden
 
-- name: Flush handlers before starting vaultwarden.service
-  ansible.builtin.meta: flush_handlers
+- name: Reload systemd manager for vaultwarden drop-in  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - systemd_is_booted
+    - _vaultwarden_secrets_dropin.changed
 
 - name: Enable and start vaultwarden.service
   ansible.builtin.systemd_service:
