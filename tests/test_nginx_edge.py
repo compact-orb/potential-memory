@@ -433,6 +433,14 @@ class TestUpdateBunnyIps(unittest.TestCase):
         fw_unit = dict(fw["Unit"])
         fw_svc = dict(fw["Service"])
         self.assertIn("nginx.service", fw_unit["Before"])
+        self.assertEqual(
+            fw_svc["ExecStart"],
+            "/usr/sbin/nft -f /etc/nftables.d/nginx-edge-filter.nft",
+        )
+        self.assertEqual(
+            fw_svc["ExecStop"],
+            "-/usr/sbin/nft delete table inet nginx_edge_filter",
+        )
         self.assertEqual(fw_svc["CapabilityBoundingSet"], "CAP_NET_ADMIN")
         self.assertEqual(fw_svc["NoNewPrivileges"], "yes")
         self.assertEqual(fw_svc["ProtectSystem"], "strict")
@@ -478,6 +486,166 @@ class TestUpdateBunnyIps(unittest.TestCase):
                     )
             self.assertFalse(geo.exists())
             self.assertFalse(realip.exists())
+
+    def test_nginx_reload_failure_rolls_back_and_recovers(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            geo.write_text("GOOD GEO\n", encoding="utf-8")
+            realip.write_text("GOOD REALIP\n", encoding="utf-8")
+
+            reload_rc = 1
+            calls: list[list[str]] = []
+
+            def _fake_run(cmd, **_kwargs):
+                calls.append(list(cmd))
+                if cmd[:2] == ["systemctl", "is-active"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:2] == ["nginx", "-t"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:3] == ["systemctl", "reload", "nginx.service"]:
+                    stderr = "reload failed" if reload_rc else ""
+                    return subprocess.CompletedProcess(
+                        cmd, reload_rc, "", stderr
+                    )
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                with self.assertRaisesRegex(RuntimeError, "reload failed"):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertEqual(geo.read_text(encoding="utf-8"), "GOOD GEO\n")
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "GOOD REALIP\n"
+            )
+
+            calls.clear()
+            reload_rc = 0
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                changed = mod.update_nginx_files(
+                    geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                )
+            self.assertTrue(changed)
+            self.assertEqual(geo.read_text(encoding="utf-8"), "NEW GEO\n")
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "NEW REALIP\n"
+            )
+            self.assertIn(["nginx", "-t"], calls)
+            self.assertIn(["systemctl", "reload", "nginx.service"], calls)
+
+    def test_nginx_reload_oserror_rolls_back_files(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            geo.write_text("GOOD GEO\n", encoding="utf-8")
+            realip.write_text("GOOD REALIP\n", encoding="utf-8")
+
+            def _fake_run(cmd, **_kwargs):
+                if cmd[:2] == ["systemctl", "is-active"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:2] == ["nginx", "-t"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:3] == ["systemctl", "reload", "nginx.service"]:
+                    raise OSError("systemctl unavailable")
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                with self.assertRaisesRegex(OSError, "systemctl unavailable"):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertEqual(geo.read_text(encoding="utf-8"), "GOOD GEO\n")
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "GOOD REALIP\n"
+            )
+
+    def test_nginx_reload_failure_unlinks_new_files_on_first_run(
+        self,
+    ) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+
+            reload_rc = 1
+
+            def _fake_run(cmd, **_kwargs):
+                if cmd[:2] == ["systemctl", "is-active"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:2] == ["nginx", "-t"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:3] == ["systemctl", "reload", "nginx.service"]:
+                    stderr = "reload boom" if reload_rc else ""
+                    return subprocess.CompletedProcess(
+                        cmd, reload_rc, "", stderr
+                    )
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                with self.assertRaisesRegex(RuntimeError, "reload boom"):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertFalse(geo.exists())
+            self.assertFalse(realip.exists())
+
+            reload_rc = 0
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                changed = mod.update_nginx_files(
+                    geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                )
+            self.assertTrue(changed)
+            self.assertEqual(geo.read_text(encoding="utf-8"), "NEW GEO\n")
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "NEW REALIP\n"
+            )
+
+    def test_nginx_reload_rollback_attempts_second_file_on_oserror(
+        self,
+    ) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            geo.write_text("GOOD GEO\n", encoding="utf-8")
+            realip.write_text("GOOD REALIP\n", encoding="utf-8")
+
+            real_restore = mod._restore_file
+
+            def _flaky_restore(path: Path, old_content: str | None) -> None:
+                if path == geo:
+                    raise OSError("geo restore failed")
+                real_restore(path, old_content)
+
+            def _fake_run(cmd, **_kwargs):
+                if cmd[:2] == ["systemctl", "is-active"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:2] == ["nginx", "-t"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:3] == ["systemctl", "reload", "nginx.service"]:
+                    return subprocess.CompletedProcess(
+                        cmd, 1, "", "reload failed"
+                    )
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            with (
+                mock.patch.object(mod.subprocess, "run", _fake_run),
+                mock.patch.object(mod, "_restore_file", _flaky_restore),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "reload failed"):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "GOOD REALIP\n"
+            )
 
     def test_main_acquires_exclusive_flock_and_waits_on_contention(
         self,
