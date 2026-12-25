@@ -371,7 +371,7 @@ class TestCiWorkflow(unittest.TestCase):
                 else:
                     self_checkout_idx = idx
             run_cmd = step.get("run")
-            if isinstance(run_cmd, str) and "diff -u" in run_cmd:
+            if isinstance(run_cmd, str) and "diff --unified" in run_cmd:
                 parity_idx = idx
                 parity_step = step
                 parity_cmd = run_cmd
@@ -427,7 +427,7 @@ class TestCiWorkflow(unittest.TestCase):
             for step in steps
             if isinstance(step, dict)
             and isinstance(step.get("run"), str)
-            and "diff -u" in step["run"]
+            and "diff --unified" in step["run"]
         )
         shared_files = (
             "repo.asc",
