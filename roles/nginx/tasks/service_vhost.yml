@@ -5,6 +5,7 @@
        if (nginx_service_validate_only | default(false) | bool)
        else 'vhost.yml' }}
   vars:
+    nginx_var_prefix: "{{ nginx_service_vhost.prefix }}"
     nginx_vhost: >-
       {%- set _prefix = nginx_service_vhost.prefix -%}
       {%- set _resolved = {

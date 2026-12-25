@@ -362,6 +362,21 @@ class TestNginxVhostRole(unittest.TestCase):
                 forbidden_errors=("/secret-mcp",),
             ),
             ProbeCase(
+                "subpath_with_unix_upstream",
+                {
+                    "nginx_subpath": "/secret-mcp",
+                    "nginx_upstream": (
+                        "http://unix:/run/gcm-control/control.sock"
+                    ),
+                },
+                expect_pass=False,
+                expected_errors=(
+                    "nginx_upstream must not include a path",
+                    "Unix socket",
+                ),
+                forbidden_errors=("/secret-mcp",),
+            ),
+            ProbeCase(
                 "bad_upstream_no_scheme",
                 {"nginx_upstream": "no-scheme"},
                 expect_pass=False,
@@ -1339,7 +1354,8 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertEqual(len(service_vhost_tasks), 1)
         self.assertNotIn("ansible.builtin.set_fact", service_vhost_tasks[0])
         self.assertEqual(
-            list(service_vhost_tasks[0]["vars"].keys()), ["nginx_vhost"]
+            list(service_vhost_tasks[0]["vars"].keys()),
+            ["nginx_var_prefix", "nginx_vhost"],
         )
         vhost_expr = service_vhost_tasks[0]["vars"]["nginx_vhost"]
         vhost_tmpl = str(NGINX_TEMPLATES_DIR / "vhost.conf.j2")
@@ -1443,13 +1459,13 @@ class TestNginxVhostRole(unittest.TestCase):
                 "explicit_null_trusted_proxies_rejected",
                 {"vaultwarden_trusted_proxies": None},
                 expect_pass=False,
-                expected_errors=("Invalid nginx_trusted_proxies",),
+                expected_errors=("Invalid vaultwarden_trusted_proxies",),
             ),
             ProbeCase(
                 "invalid_override_webroot_rejected",
                 {"gcm_control_certbot_webroot": "/var/lib/../etc"},
                 expect_pass=False,
-                expected_errors=("Invalid nginx_certbot_webroot",),
+                expected_errors=("Invalid gcm_control_certbot_webroot",),
             ),
         )
         run_assertion_probe_batch(

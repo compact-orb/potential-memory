@@ -1,6 +1,10 @@
 ---
 - name: Validate NGINX vhost parameters
   vars:
+    _p: "{{ nginx_var_prefix | default('nginx', true) }}"
+    _cert_domain_var: >-
+      {{ 'nginx_cert_domain' if _p == 'nginx'
+         else (_p ~ '_origin_domain') }}
     _v: "{{ nginx_vhost | default({}) }}"
     _vhost_name: >-
       {{ _v['nginx_vhost_name'] if 'nginx_vhost_name' in _v
@@ -58,43 +62,44 @@
       ok: "{{ _vhost_name is pm_nginx_vhost_name }}"
       fail_msg: >-
         Invalid nginx_vhost_name: must match ^[a-z0-9][a-z0-9-]*$.
-    - name: nginx_cert_domain
+    - name: "{{ _cert_domain_var }}"
       ok: "{{ _cert_domain is pm_hostname }}"
       fail_msg: >-
-        Invalid nginx_cert_domain: must be a valid hostname.
+        Invalid {{ _cert_domain_var }}: must be a valid hostname.
     - name: nginx_server_names
       ok: >-
         {{ _server_names is pm_list_of('hostname', allow_empty=false) }}
       fail_msg: >-
         Invalid nginx_server_names: must be a non-empty list of valid
         hostnames.
-    - name: nginx_certbot_webroot
+    - name: "{{ _p }}_certbot_webroot"
       ok: "{{ _certbot_webroot is pm_abs_path }}"
       fail_msg: >-
-        Invalid nginx_certbot_webroot: must be an absolute path
+        Invalid {{ _p }}_certbot_webroot: must be an absolute path
         ([A-Za-z0-9._/-]+) without '..' segments.
-    - name: nginx_client_max_body_size
+    - name: "{{ _p }}_client_max_body_size"
       ok: "{{ _client_max_body_size is pm_nginx_client_max_body_size }}"
       fail_msg: >-
-        Invalid nginx_client_max_body_size: must match ^[0-9]+[kKmMgG]?$.
-    - name: nginx_trusted_proxies
+        Invalid {{ _p }}_client_max_body_size: must match
+        ^[0-9]+[kKmMgG]?$.
+    - name: "{{ _p }}_trusted_proxies"
       ok: "{{ _trusted_proxies is pm_list_of('ip_or_cidr') }}"
       fail_msg: >-
-        Invalid nginx_trusted_proxies: must be a list of IP addresses or
+        Invalid {{ _p }}_trusted_proxies: must be a list of IP addresses or
         CIDR ranges.
-    - name: nginx_real_ip_header
+    - name: "{{ _p }}_real_ip_header"
       ok: "{{ _real_ip_header is pm_nginx_real_ip_header }}"
       fail_msg: >-
-        Invalid nginx_real_ip_header: must match ^[A-Za-z0-9-]+$.
-    - name: nginx_proxy_read_timeout
+        Invalid {{ _p }}_real_ip_header: must match ^[A-Za-z0-9-]+$.
+    - name: "{{ _p }}_proxy_read_timeout"
       ok: "{{ _proxy_read_timeout is pm_nginx_proxy_read_timeout }}"
       fail_msg: >-
-        Invalid nginx_proxy_read_timeout: must be empty or match
+        Invalid {{ _p }}_proxy_read_timeout: must be empty or match
         ^[0-9]+[smhd]?$.
-    - name: nginx_extra_location_config
+    - name: "{{ _p }}_extra_location_config"
       ok: "{{ _extra_location_config is pm_list_of('string') }}"
       fail_msg: >-
-        Invalid nginx_extra_location_config: must be a list of NGINX
+        Invalid {{ _p }}_extra_location_config: must be a list of NGINX
         directives.
     - name: nginx_upstream
       ok: "{{ _upstream is pm_nginx_upstream }}"
@@ -102,16 +107,16 @@
         Invalid nginx_upstream: must be an http://, https:// (with bracketed
         IPv6 literals), or http://unix:/abs/path.sock URL without '..' or
         invalid characters.
-    - name: nginx_upstream_keepalive
+    - name: "{{ _p }}_upstream_keepalive"
       ok: "{{ _upstream_keepalive is pm_nginx_upstream_keepalive }}"
       fail_msg: >-
-        Invalid nginx_upstream_keepalive: must be a non-negative integer.
-    - name: nginx_subpath
+        Invalid {{ _p }}_upstream_keepalive: must be a non-negative integer.
+    - name: "{{ _p }}_subpath"
       ok: "{{ _subpath is pm_subpath(allow_empty=true) }}"
       fail_msg: >-
-        Invalid nginx_subpath: must be empty or a slash-prefixed path
+        Invalid {{ _p }}_subpath: must be empty or a slash-prefixed path
         without a trailing slash, and must not contain '..' path segments.
-    - name: nginx_subpath_upstream_path
+    - name: "{{ _p }}_subpath_upstream_path"
       ok: >-
         {{ (_subpath is string and (_subpath | length == 0))
            or (_upstream is pm_nginx_upstream
@@ -119,25 +124,27 @@
                and ((_upstream | pm_parse_nginx_upstream).path
                     | length == 0)) }}
       fail_msg: >-
-        Invalid nginx_upstream with nginx_subpath: nginx_upstream must not
-        include a path or trailing slash when nginx_subpath is set.
-    - name: nginx_location_path
+        Invalid nginx_upstream with {{ _p }}_subpath: nginx_upstream must
+        not include a path, trailing slash, or Unix socket when
+        {{ _p }}_subpath is set.
+    - name: "{{ _p }}_location_path"
       ok: "{{ _location_path is pm_nginx_location_path }}"
       fail_msg: >-
-        Invalid nginx_location_path: must be empty or a path starting and
+        Invalid {{ _p }}_location_path: must be empty or a path starting and
         ending with '/' without '..' or empty segments.
-    - name: nginx_location_subpath_exclusive
+    - name: "{{ _p }}_location_subpath_exclusive"
       ok: >-
         {{ ((_location_path | default('')) | length == 0)
            or ((_subpath | default('')) | length == 0) }}
       fail_msg: >-
-        nginx_location_path and nginx_subpath are mutually exclusive.
-    - name: nginx_certbot_email
+        {{ _p }}_location_path and {{ _p }}_subpath are mutually exclusive.
+    - name: "{{ _p }}_certbot_email"
       ok: >-
         {{ (not (_certbot_enabled | bool))
            or (_certbot_email is pm_certbot_email) }}
       fail_msg: >-
-        Invalid nginx_certbot_email: required when nginx_certbot_enabled is
-        true, must contain no whitespace, and must not start with '-'.
+        Invalid {{ _p }}_certbot_email: required when
+        {{ _p }}_certbot_enabled is true, must contain no whitespace, and
+        must not start with '-'.
   loop_control:
     label: "{{ item.name }}"
