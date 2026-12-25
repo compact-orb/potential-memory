@@ -55,27 +55,27 @@
     group: root
     mode: '0755'
 
-- name: Copy ansible-pull service to /etc/systemd/system
+- name: Install ansible-pull systemd units
   ansible.builtin.copy:
-    src: ansible-pull.service
-    dest: /etc/systemd/system/ansible-pull.service
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
     owner: root
     group: root
     mode: '0644'
-  notify: Reload systemd manager
+  loop:
+    - ansible-pull.service
+    - ansible-pull.timer
+  register: _ansible_pull_units
 
-- name: Copy ansible-pull timer to /etc/systemd/system
-  ansible.builtin.copy:
-    src: ansible-pull.timer
-    dest: /etc/systemd/system/ansible-pull.timer
-    owner: root
-    group: root
-    mode: '0644'
-  notify: Reload systemd manager
+- name: Reload systemd manager for ansible-pull units  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - systemd_is_booted
+    - _ansible_pull_units.changed
 
 - name: Enable and start ansible-pull timer
   ansible.builtin.systemd_service:
     name: ansible-pull.timer
-    daemon_reload: "{{ systemd_is_booted | bool }}"
     enabled: true
     state: "{{ 'started' if systemd_is_booted else omit }}"

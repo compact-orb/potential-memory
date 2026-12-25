@@ -15,23 +15,24 @@
     group: root
     mode: '0755'
 
-- name: Copy update-bootloader.service to /etc/systemd/system
+- name: Install update-bootloader systemd units
   ansible.builtin.copy:
-    src: update-bootloader.service
-    dest: /etc/systemd/system/update-bootloader.service
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
     owner: root
     group: root
     mode: '0644'
-  notify: Reload systemd manager
+  loop:
+    - update-bootloader.service
+    - update-bootloader.path
+  register: _bootloader_units
 
-- name: Copy update-bootloader.path to /etc/systemd/system
-  ansible.builtin.copy:
-    src: update-bootloader.path
-    dest: /etc/systemd/system/update-bootloader.path
-    owner: root
-    group: root
-    mode: '0644'
-  notify: Reload systemd manager
+- name: Reload systemd manager for bootloader units  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - systemd_is_booted
+    - _bootloader_units.changed
 
 # Prevent upstream systemd-boot-update.service from overwriting Shim's
 # BOOT*.EFI or bypassing update-bootloader.sh's Shim-to-grub*.efi layout.
@@ -43,7 +44,6 @@
 - name: Enable and start update-bootloader.path
   ansible.builtin.systemd_service:
     name: update-bootloader.path
-    daemon_reload: "{{ systemd_is_booted | bool }}"
     enabled: true
     state: "{{ 'started' if systemd_is_booted else omit }}"
 
