@@ -102,6 +102,7 @@ repo_git() {
 }
 
 parse_args() {
+    local initial_argc=$#
     while (( $# > 0 )); do
         case "${1}" in
             --ansible-playbook=*)
@@ -114,6 +115,16 @@ parse_args() {
                 github_key_file="${1#*=}"
                 ;;
             -h|--help)
+                if (( $# > 1 )); then
+                    log_error "Unexpected argument: ${2}"
+                    usage >&2
+                    exit 2
+                fi
+                if (( initial_argc > 1 )); then
+                    log_error "Unexpected argument: ${1}"
+                    usage >&2
+                    exit 2
+                fi
                 usage
                 exit 0
                 ;;
@@ -131,6 +142,7 @@ parse_args() {
                 ;;
             *)
                 log_error "Unknown argument: ${1}"
+                usage >&2
                 exit 2
                 ;;
         esac
