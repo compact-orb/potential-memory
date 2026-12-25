@@ -145,6 +145,8 @@ server {
         proxy_set_header Connection $connection_upgrade;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
+        # Replace client-supplied X-Forwarded-For with $remote_addr (already
+        # resolved by ngx_http_realip_module) to prevent IP spoofing.
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
 {% if nginx_subpath | length > 0 %}

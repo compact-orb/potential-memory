@@ -1,3 +1,4 @@
-  # Allow reading kernel source and module files
+  # Gentoo's kernel-install follows /usr/src/linux into versioned source
+  # trees and reads /usr/lib/modules, which the upstream profile omits.
   /usr/src/linux-*/** r,
   /usr/lib/modules/** r,

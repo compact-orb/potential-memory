@@ -28,6 +28,8 @@ ProtectKernelModules=yes
 ProtectKernelTunables=yes
 ProtectProc=invisible
 ProtectSystem=strict
+# SQLite WAL mode needs write access for -shm/-wal lock files during live
+# backups.
 ReadWritePaths=/var/lib/vaultwarden
 RemoveIPC=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK

@@ -1,2 +1,3 @@
-  # Allow reading /etc/login.defs
+  # Upstream profile omits /etc/login.defs, which userdbctl reads on Gentoo
+  # for UID range and account metadata lookups.
   @{etc_ro}/login.defs r,

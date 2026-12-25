@@ -121,6 +121,8 @@
     name: nginx
     groups: gcm-control
     append: true
+  # Reload keeps old supplementary groups on the master process; restart so
+  # workers inherit gcm-control group membership for UNIX socket access.
   notify: Restart nginx
 
 - name: Configure gcm-control NGINX virtual host

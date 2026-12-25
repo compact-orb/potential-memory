@@ -188,6 +188,8 @@ def render_nft_ruleset(
         )
     lines = [
         "# Managed by update-bunny-ips.py.",
+        # Declare the table before deleting it so `nft -f` is idempotent on
+        # first load and replaces the ruleset atomically on reload.
         "table inet nginx_edge_filter",
         "delete table inet nginx_edge_filter",
         "table inet nginx_edge_filter {",
