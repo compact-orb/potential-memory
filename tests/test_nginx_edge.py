@@ -854,12 +854,12 @@ class TestUpdateBunnyIps(unittest.TestCase):
         mod = _load_module()
         bad_cached_entries = [
             "0.0.0.0/0",
-            "89.187.188.0/23",
             "1.2.3.4/24",
             "10.0.0.1/32",
             "127.0.0.1/32",
+            "240.0.0.1/32",
             "::/0",
-            "2a02:6ea0::/47",
+            "fc00::/7",
             "fe80::1/128",
             "not-an-ip",
         ]
@@ -907,6 +907,79 @@ class TestUpdateBunnyIps(unittest.TestCase):
                     self.assertEqual(
                         nft.read_text(encoding="utf-8"), "OLD NFT\n"
                     )
+
+    def test_fetch_cache_skip_fetch_roundtrip_with_collapsed_cidrs(
+        self,
+    ) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            nft = tmp / "edge.nft"
+            cfg = tmp / "edge.conf"
+
+            def _write_cfg(extra_cidr: str) -> None:
+                cfg.write_text(
+                    "BUNNY_ENABLED=true\n"
+                    "FIREWALL_ENABLED=true\n"
+                    "FIREWALL_ALLOW_BUNNY=true\n"
+                    f"EXTRA_CIDRS={extra_cidr}\n"
+                    "MIN_IPV4_COUNT=1\n"
+                    "MIN_IPV6_COUNT=1\n"
+                    f"NGINX_BUNNY_GEO={geo}\n"
+                    f"NGINX_BUNNY_REALIP={realip}\n"
+                    f"NFT_RULESET={nft}\n",
+                    encoding="utf-8",
+                )
+
+            _write_cfg("198.51.100.7")
+
+            def _adjacent_fetch(url: str) -> list[str]:
+                if "IPv6" in url:
+                    return ["2a02:6ea0::/48", "2a02:6ea0:1::/48"]
+                return ["89.187.188.0/24", "89.187.189.0/24"]
+
+            with (
+                mock.patch.object(mod, "fetch_json_list", _adjacent_fetch),
+                mock.patch.object(
+                    mod.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, "", ""),
+                ),
+            ):
+                rc = mod.main(["--config", str(cfg)])
+
+            self.assertEqual(rc, 0)
+            geo_txt = geo.read_text(encoding="utf-8")
+            self.assertIn("89.187.188.0/23 1;", geo_txt)
+            self.assertIn("2a02:6ea0::/47 1;", geo_txt)
+            nft_txt = nft.read_text(encoding="utf-8")
+            self.assertIn("89.187.188.0/23", nft_txt)
+            self.assertIn("2a02:6ea0::/47", nft_txt)
+            self.assertIn("198.51.100.7/32", nft_txt)
+
+            _write_cfg("198.51.100.8")
+            with (
+                mock.patch.object(
+                    mod,
+                    "fetch_json_list",
+                    side_effect=AssertionError("must not fetch"),
+                ),
+                mock.patch.object(
+                    mod.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, "", ""),
+                ),
+            ):
+                rc = mod.main(["--config", str(cfg), "--skip-fetch"])
+
+            self.assertEqual(rc, 0)
+            rebuilt_nft = nft.read_text(encoding="utf-8")
+            self.assertIn("89.187.188.0/23", rebuilt_nft)
+            self.assertIn("2a02:6ea0::/47", rebuilt_nft)
+            self.assertIn("198.51.100.8/32", rebuilt_nft)
+            self.assertNotIn("198.51.100.7/32", rebuilt_nft)
 
     def test_extra_cidrs_allows_private_and_lan_cidrs(self) -> None:
         mod = _load_module()
