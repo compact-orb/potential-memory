@@ -35,9 +35,9 @@ Sibling checkouts may exist at `../<repo>`:
   entries in `roles/portage/defaults/main.yml` aligned with
   `fluffy-couscous/portage/stage3/package.{mask,unmask}/overlays`.
 - **Line length & linting:** Keep all repository shell scripts (`*.sh` and
-  bash-shebang files) and Python files under `tests/` and `roles/` (plus
-  `scripts/` when present) within the 80-column limit enforced by `./lint.sh`,
-  and keep YAML files within `yamllint`'s 80-column limit.
+  bash-shebang files) and Python files under `tests/`, `test_plugins/`, and
+  `roles/` (plus `scripts/` when present) within the 80-column limit enforced by
+  `./lint.sh`, and keep YAML files within `yamllint`'s 80-column limit.
 - **GitHub Actions conventions:** Workflows pin `actions/checkout@v7` to its
   major tag with `persist-credentials: false`, and declare integer
   `timeout-minutes` on every execution job.
