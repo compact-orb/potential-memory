@@ -29,15 +29,7 @@
         Invalid gcm_control_socket_path: must be an absolute socket path
         without '..' or a trailing '/'.
     - name: gcm_dns_domain
-      ok: >-
-        {{ gcm_dns_domain is string
-           and (gcm_dns_domain | length > 0)
-           and (gcm_dns_domain | length <= 253)
-           and (gcm_dns_domain is not regex('(?:\A|\.)local\Z'))
-           and (gcm_dns_domain is regex(
-             '\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
-             ~ '(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\Z'
-           )) }}
+      ok: "{{ gcm_dns_domain is pm_gcm_dns_domain }}"
       fail_msg: >-
         Invalid gcm_dns_domain: must be a lowercase non-.local RFC-1123
         domain up to 253 characters.

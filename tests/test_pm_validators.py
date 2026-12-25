@@ -25,6 +25,11 @@ class TestPmValidators(unittest.TestCase):
             "pm_https_origin_url",
             "pm_nginx_upstream",
             "pm_gcm_dns_upstream",
+            "pm_gcm_dns_domain",
+            "pm_subpath",
+            "pm_nginx_location_path",
+            "pm_env_map",
+            "pm_http_redirect_code",
             "pm_sequence",
             "pm_list_of",
         }
@@ -61,6 +66,8 @@ class TestPmValidators(unittest.TestCase):
             "bad host",
             "bad\nhost",
             "::1",
+            "a" * 64,
+            "a" * 64 + ".example.com",
             ("a" * 63 + ".") * 3 + "a" * 62,
         )
         for val in invalid:
@@ -351,6 +358,11 @@ class TestPmValidators(unittest.TestCase):
                 self.assertFalse(pv.is_sequence(bad))
                 self.assertFalse(pv.is_list_of(bad, "hostname"))
 
+        self.assertTrue(pv.is_list_of([], "string"))
+        self.assertTrue(pv.is_list_of(["proxy_set_header X-Test 1;"], "string"))
+        self.assertFalse(pv.is_list_of([], "string", allow_empty=False))
+        self.assertFalse(pv.is_list_of([123], "string"))
+        self.assertFalse(pv.is_list_of([{"directive": "on;"}], "string"))
         self.assertTrue(
             pv.is_list_of(["origin.example.com"], "hostname", allow_empty=False)
         )
@@ -365,6 +377,128 @@ class TestPmValidators(unittest.TestCase):
         self.assertFalse(pv.is_list_of({"127.0.0.1/32": 1}, "cidr"))
         with self.assertRaises(ValueError):
             pv.is_list_of(["a"], "unknown_validator")
+
+    def test_is_gcm_dns_domain(self) -> None:
+        valid = (
+            "gcm.internal",
+            "internal",
+            "local.internal",
+            "a-1.b-2.example",
+            ("a" * 63 + ".") * 3 + "a" * 61,
+        )
+        for val in valid:
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_gcm_dns_domain(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            123,
+            "local",
+            "gcm.local",
+            "GCM.internal",
+            "-bad.internal",
+            "bad-.internal",
+            "a..b",
+            "a" * 64,
+            "a" * 64 + ".internal",
+            ("a" * 63 + ".") * 3 + "a" * 62,
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_gcm_dns_domain(val))
+
+    def test_is_subpath(self) -> None:
+        for val in ("/mcp", "/vault", "/a/b-c_1.~2"):
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_subpath(val))
+                self.assertTrue(pv.is_subpath(val, allow_empty=True))
+
+        self.assertFalse(pv.is_subpath(""))
+        self.assertTrue(pv.is_subpath("", allow_empty=True))
+
+        invalid: tuple[object, ...] = (
+            None,
+            123,
+            "/",
+            "no-slash",
+            "/trailing/",
+            "/a//b",
+            "/a/../b",
+            "/..",
+            "/bad;subpath",
+            "/has space",
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_subpath(val))
+                self.assertFalse(pv.is_subpath(val, allow_empty=True))
+
+    def test_is_nginx_location_path(self) -> None:
+        for val in ("", "/v1/", "/api/v1/", "/a-b_1.~2/"):
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_nginx_location_path(val))
+        self.assertFalse(pv.is_nginx_location_path("", allow_empty=False))
+
+        invalid: tuple[object, ...] = (
+            None,
+            123,
+            "/",
+            "v1/",
+            "/v1",
+            "/v1//v2/",
+            "/v1/../v2/",
+            "/../",
+            "/bad;path/",
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_nginx_location_path(val))
+
+    def test_is_env_map(self) -> None:
+        for val in (
+            {},
+            {"SMTP_PORT": "587", "ORG_CREATION_USERS": "none"},
+            {"_LEADING_UNDERSCORE": 123, "BOOL_VAL": True},
+        ):
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_env_map(val))
+
+        invalid: tuple[object, ...] = (
+            None,
+            "SMTP_PORT=587",
+            ["SMTP_PORT=587"],
+            {"bad_key": "1"},
+            {"1BAD": "1"},
+            {123: "1"},
+            {"GOOD_KEY": "a\nb"},
+            {"GOOD_KEY": "a\rb"},
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_env_map(val))
+
+    def test_is_http_redirect_code(self) -> None:
+        for val in (301, 302, 307, 308, "301", "302", "307", "308"):
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_http_redirect_code(val))
+
+        invalid: tuple[object, ...] = (
+            True,
+            False,
+            200,
+            303,
+            "303",
+            " 302",
+            "302a",
+            302.0,
+            "",
+            None,
+            [302],
+        )
+        for val in invalid:
+            with self.subTest(invalid=val):
+                self.assertFalse(pv.is_http_redirect_code(val))
 
 
 if __name__ == "__main__":

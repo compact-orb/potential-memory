@@ -1,66 +1,30 @@
 # Managed by Ansible (potential-memory roles/nginx).
-{% set _upstream_name = nginx_vhost_name
-   | replace('-', '_') | replace('.', '_') ~ '_backend' %}
-{% set _upstream_is_unix = nginx_upstream.startswith('http://unix:') %}
-{% if _upstream_is_unix %}
-{% set _upstream_scheme = 'http' %}
-{% set _upstream_socket = nginx_upstream.split('://', 1)[1] %}
-{% set _upstream_host = '' %}
-{% set _upstream_path = '' %}
-{% set _upstream_server = _upstream_socket %}
-{% if nginx_upstream_keepalive | int > 0 %}
-{% set _upstream_base = 'http://' ~ _upstream_name %}
-{% else %}
-{% set _upstream_base = 'http://' ~ _upstream_socket %}
-{% endif %}
-{% else %}
-{% set _upstream_scheme = nginx_upstream.split('://', 1)[0] %}
-{% set _upstream_rest = nginx_upstream.split('://', 1)[1] %}
-{% set _upstream_hostport = _upstream_rest.split('/', 1)[0] %}
-{% if _upstream_hostport.startswith('[') %}
-{% set _upstream_host = _upstream_hostport.split(']', 1)[0][1:] %}
-{% else %}
-{% set _upstream_host = _upstream_hostport.split(':', 1)[0] %}
-{% endif %}
-{% if '/' in _upstream_rest %}
-{% set _upstream_path = '/' ~ _upstream_rest.split('/', 1)[1] %}
-{% else %}
-{% set _upstream_path = '' %}
-{% endif %}
-{% set _has_port = ':' in _upstream_hostport.split(']')[-1] %}
-{% if _upstream_scheme == 'https' and not _has_port %}
-{% set _upstream_server = _upstream_hostport ~ ':443' %}
-{% else %}
-{% set _upstream_server = _upstream_hostport %}
-{% endif %}
-{% if nginx_upstream_keepalive | int > 0 %}
-{% set _upstream_base = _upstream_scheme ~ '://' ~ _upstream_name %}
-{% else %}
-{% set _upstream_base = _upstream_scheme ~ '://' ~ _upstream_hostport %}
-{% endif %}
-{% endif %}
+{% set _upstream = nginx_upstream | pm_parse_nginx_upstream(
+     vhost_name=nginx_vhost_name,
+     keepalive=nginx_upstream_keepalive
+   ) %}
 {% set _location_path = nginx_location_path | default('') %}
 {% if nginx_subpath | length > 0 %}
 {% set _location_match = '^~ ' ~ nginx_subpath ~ '/' %}
-{% set _proxy_pass_target = _upstream_base %}
+{% set _proxy_pass_target = _upstream.base %}
 {% elif _location_path | length > 0 %}
 {% set _location_match = '^~ ' ~ _location_path %}
-{% set _proxy_pass_target = _upstream_base ~ _upstream_path %}
+{% set _proxy_pass_target = _upstream.base ~ _upstream.path %}
 {% else %}
 {% set _location_match = '/' %}
-{% set _proxy_pass_target = _upstream_base ~ _upstream_path %}
+{% set _proxy_pass_target = _upstream.base ~ _upstream.path %}
 {% endif %}
-{% if _nginx_sync_bunny is defined %}
-{% set _sync_bunny = _nginx_sync_bunny | bool %}
-{% else %}
-{% set _sync_bunny = (nginx_bunny_cdn_enabled | bool)
-   or ((nginx_firewall_enabled | bool)
-       and (nginx_firewall_allow_bunny | bool)) %}
-{% endif %}
+{% set _sync_bunny = (_nginx_sync_bunny | bool)
+   if (_nginx_sync_bunny is defined)
+   else (nginx_bunny_cdn_enabled
+         | pm_nginx_sync_bunny(
+             nginx_firewall_enabled,
+             nginx_firewall_allow_bunny
+           )) %}
 {% set _use_bunny_realip = (nginx_allow_edge_only | bool) and _sync_bunny %}
 {% if (_nginx_tls_ready | bool) and (nginx_upstream_keepalive | int > 0) %}
-upstream {{ _upstream_name }} {
-    server {{ _upstream_server }};
+upstream {{ _upstream.name }} {
+    server {{ _upstream.server }};
     keepalive {{ nginx_upstream_keepalive | int }};
 }
 
@@ -134,10 +98,10 @@ server {
     location {{ _location_match }} {
         add_header Strict-Transport-Security "max-age=31536000" always;
         proxy_pass {{ _proxy_pass_target }};
-{% if _upstream_scheme == 'https' %}
+{% if _upstream.scheme == 'https' %}
         proxy_ssl_verify on;
         proxy_ssl_server_name on;
-        proxy_ssl_name {{ _upstream_host }};
+        proxy_ssl_name {{ _upstream.host }};
         proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
 {% endif %}
         proxy_http_version 1.1;

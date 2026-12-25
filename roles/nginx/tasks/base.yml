@@ -21,9 +21,11 @@
 - name: Compute Bunny CDN sync requirement
   ansible.builtin.set_fact:
     _nginx_sync_bunny: >-
-      {{ (nginx_bunny_cdn_enabled | bool)
-         or ((nginx_firewall_enabled | bool)
-             and (nginx_firewall_allow_bunny | bool)) }}
+      {{ nginx_bunny_cdn_enabled
+         | pm_nginx_sync_bunny(
+             nginx_firewall_enabled,
+             nginx_firewall_allow_bunny
+           ) }}
 
 - name: Create NGINX, nftables, Certbot webroot, and hook directories
   ansible.builtin.file:

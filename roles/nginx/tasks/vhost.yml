@@ -53,7 +53,7 @@
         Invalid nginx_proxy_read_timeout: must be empty or match
         ^[0-9]+[smhd]?$.
     - name: nginx_extra_location_config
-      ok: "{{ nginx_extra_location_config is pm_sequence }}"
+      ok: "{{ nginx_extra_location_config is pm_list_of('string') }}"
       fail_msg: >-
         Invalid nginx_extra_location_config: must be a list of NGINX
         directives.
@@ -69,39 +69,23 @@
       fail_msg: >-
         Invalid nginx_upstream_keepalive: must be a non-negative integer.
     - name: nginx_subpath
-      ok: >-
-        {{ nginx_subpath is string
-           and ((nginx_subpath | length == 0)
-                or (nginx_subpath is match(
-                  '^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*\Z'
-                ))) }}
+      ok: "{{ nginx_subpath is pm_subpath(allow_empty=true) }}"
       fail_msg: >-
         Invalid nginx_subpath: must be empty or a slash-prefixed path
-        without a trailing slash.
-    - name: nginx_subpath_traversal
-      ok: >-
-        {{ nginx_subpath is string
-           and ('..' not in nginx_subpath.split('/')) }}
-      fail_msg: >-
-        Invalid nginx_subpath: must not contain '..' path segments.
+        without a trailing slash, and must not contain '..' path segments.
     - name: nginx_subpath_upstream_path
       ok: >-
         {{ (nginx_subpath is string and (nginx_subpath | length == 0))
-           or (nginx_upstream is string
-               and ('://' in nginx_upstream)
-               and ('/' not in nginx_upstream.split('://', 1)[1])) }}
+           or (nginx_upstream is pm_nginx_upstream
+               and (not (nginx_upstream | pm_parse_nginx_upstream).is_unix)
+               and ((nginx_upstream | pm_parse_nginx_upstream).path
+                    | length == 0)) }}
       fail_msg: >-
         Invalid nginx_upstream with nginx_subpath: nginx_upstream must not
         include a path or trailing slash when nginx_subpath is set.
     - name: nginx_location_path
       ok: >-
-        {{ (nginx_location_path | default('')) is string
-           and (((nginx_location_path | default('')) | length == 0)
-                or (((nginx_location_path | default('')) is match(
-                  '^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*/\Z'
-                ))
-                    and ('..' not in
-                         (nginx_location_path | default('')).split('/')))) }}
+        {{ (nginx_location_path | default('')) is pm_nginx_location_path }}
       fail_msg: >-
         Invalid nginx_location_path: must be empty or a path starting and
         ending with '/' without '..' or empty segments.

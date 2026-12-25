@@ -8,11 +8,6 @@ from collections.abc import Callable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 _HOSTNAME_RE = re.compile(
-    r"\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\Z",
-    re.ASCII,
-)
-_RFC1123_HOSTNAME_RE = re.compile(
     r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
     r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\Z",
     re.ASCII,
@@ -23,9 +18,19 @@ _PREFIX_LEN_RE = re.compile(r"\A[0-9]{1,3}\Z", re.ASCII)
 _PORT_STR_RE = re.compile(r"\A[0-9]{1,5}\Z", re.ASCII)
 _DNS_PORT_RE = re.compile(r"\A[1-9][0-9]{0,4}\Z", re.ASCII)
 _ABS_PATH_RE = re.compile(r"\A/[A-Za-z0-9._/-]+\Z", re.ASCII)
+_SUBPATH_RE = re.compile(
+    r"\A/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*\Z",
+    re.ASCII,
+)
+_LOCATION_PATH_RE = re.compile(
+    r"\A/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/\Z",
+    re.ASCII,
+)
+_ENV_KEY_RE = re.compile(r"\A[A-Z_][A-Z0-9_]*\Z", re.ASCII)
 _CERTBOT_EMAIL_RE = re.compile(r"\A[^-\s][^\s]*\Z")
 _HTTPS_NO_WS_RE = re.compile(r"\Ahttps://[^\s]+\Z")
 _UPSTREAM_PATH_RE = re.compile(r"\A/[A-Za-z0-9._~/-]*\Z", re.ASCII)
+_HTTP_REDIRECT_CODES = frozenset({301, 302, 307, 308})
 
 
 def is_ipv4(value: object) -> bool:
@@ -239,7 +244,62 @@ def is_gcm_dns_upstream(value: object) -> bool:
     if not _DNS_PORT_RE.match(port_part) or not (1 <= int(port_part) <= 65535):
         return False
 
-    return len(sni_part) <= 253 and bool(_RFC1123_HOSTNAME_RE.match(sni_part))
+    return len(sni_part) <= 253 and bool(_HOSTNAME_RE.match(sni_part))
+
+
+def is_gcm_dns_domain(value: object) -> bool:
+    """Return True for a lowercase non-.local RFC-1123 domain (<= 253 chars)."""
+    if not isinstance(value, str) or not (1 <= len(value) <= 253):
+        return False
+    if value != value.lower():
+        return False
+    if value == "local" or value.endswith(".local"):
+        return False
+    return bool(_HOSTNAME_RE.match(value))
+
+
+def is_subpath(value: object, allow_empty: bool = False) -> bool:
+    """Return True for a slash-prefixed path without '..' or trailing '/'."""
+    if not isinstance(value, str):
+        return False
+    if value == "":
+        return allow_empty
+    return bool(_SUBPATH_RE.match(value)) and ".." not in value.split("/")
+
+
+def is_nginx_location_path(value: object, allow_empty: bool = True) -> bool:
+    """Return True for a path starting and ending with '/' without '..'."""
+    if not isinstance(value, str):
+        return False
+    if value == "":
+        return allow_empty
+    return bool(_LOCATION_PATH_RE.match(value)) and ".." not in value.split("/")
+
+
+def is_env_map(value: object) -> bool:
+    """Return True for a mapping with uppercase keys and single-line values."""
+    if not isinstance(value, Mapping):
+        return False
+    for key, item in value.items():
+        if not isinstance(key, str) or not _ENV_KEY_RE.match(key):
+            return False
+        text = str(item)
+        if "\r" in text or "\n" in text:
+            return False
+    return True
+
+
+def is_http_redirect_code(value: object) -> bool:
+    """Return True for non-boolean int or digit string in {301,302,307,308}."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        code = value
+    elif isinstance(value, str) and _ASCII_DIGITS_RE.match(value):
+        code = int(value)
+    else:
+        return False
+    return code in _HTTP_REDIRECT_CODES
 
 
 _ITEM_VALIDATORS: dict[str, Callable[[object], bool]] = {
@@ -298,6 +358,11 @@ class TestModule:
             "pm_https_origin_url": is_https_origin_url,
             "pm_nginx_upstream": is_nginx_upstream,
             "pm_gcm_dns_upstream": is_gcm_dns_upstream,
+            "pm_gcm_dns_domain": is_gcm_dns_domain,
+            "pm_subpath": is_subpath,
+            "pm_nginx_location_path": is_nginx_location_path,
+            "pm_env_map": is_env_map,
+            "pm_http_redirect_code": is_http_redirect_code,
             "pm_sequence": is_sequence,
             "pm_list_of": is_list_of,
         }
