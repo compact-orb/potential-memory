@@ -9,7 +9,6 @@ from pathlib import Path
 from tests.ansible_test_helpers import (
     ProbeCase,
     assert_disabled_role_skips,
-    load_nginx_vhost_base_vars,
     load_yaml,
     make_jinja_env,
     run_assertion_probe_batch,
@@ -30,7 +29,15 @@ class TestMailMcpRole(unittest.TestCase):
         self.assertIs(defaults["mail_mcp_enabled"], False)
         self.assertEqual(defaults["mail_mcp_http_port"], 8001)
         self.assertEqual(defaults["mail_mcp_auth_proxy_port"], 8002)
-        self.assertIs(defaults["mail_mcp_allow_edge_only"], False)
+        for shared_key in (
+            "mail_mcp_certbot_enabled",
+            "mail_mcp_certbot_email",
+            "mail_mcp_certbot_webroot",
+            "mail_mcp_allow_edge_only",
+            "mail_mcp_trusted_proxies",
+            "mail_mcp_real_ip_header",
+        ):
+            self.assertNotIn(shared_key, defaults)
         self.assertEqual(
             defaults["mail_mcp_auth_proxy_trusted_proxies"], ["127.0.0.1/32"]
         )
@@ -114,32 +121,51 @@ class TestMailMcpRole(unittest.TestCase):
                     self.assertNotIn("secrets.env", dest)
 
         includes = [
-            t
-            for t in tasks
+            (i, t)
+            for i, t in enumerate(tasks)
             if isinstance(t, dict) and "ansible.builtin.include_role" in t
         ]
         self.assertEqual(
-            [t["ansible.builtin.include_role"] for t in includes],
+            [t["ansible.builtin.include_role"] for _, t in includes],
             [
+                {"name": "nginx", "tasks_from": "service_vhost.yml"},
                 {"name": "nginx", "tasks_from": "base.yml"},
-                {"name": "nginx", "tasks_from": "vhost.yml"},
+                {"name": "nginx", "tasks_from": "service_vhost.yml"},
             ],
         )
-        self.assertNotIn("vars", includes[0])
-        vhost_vars = includes[1]["vars"]
-        self.assertEqual(vhost_vars["nginx_vhost_name"], "mail-mcp")
-        self.assertIn("mail_mcp_auth_proxy_port", vhost_vars["nginx_upstream"])
-        self.assertNotIn("mail_mcp_http_port", vhost_vars["nginx_upstream"])
-        self.assertIs(vhost_vars["nginx_proxy_buffering"], False)
-        self.assertEqual(
-            vhost_vars["nginx_client_max_body_size"],
-            "{{ mail_mcp_client_max_body_size }}",
+        preflight_idx, preflight_include = includes[0]
+        self.assertIs(
+            preflight_include["vars"].get("nginx_service_validate_only"),
+            True,
         )
-        self.assertEqual(
-            vhost_vars["nginx_allow_edge_only"],
-            "{{ mail_mcp_allow_edge_only }}",
+        first_mutating_idx = next(
+            i
+            for i, t in enumerate(tasks)
+            if isinstance(t, dict)
+            and any(
+                mod in t
+                for mod in (
+                    "ansible.builtin.file",
+                    "ansible.builtin.template",
+                    "ansible.builtin.systemd_service",
+                )
+            )
         )
-        self.assertNotIn("nginx_subpath", vhost_vars)
+        self.assertLess(preflight_idx, first_mutating_idx)
+        _, base_include = includes[1]
+        self.assertNotIn("vars", base_include)
+        _, vhost_include = includes[2]
+        vhost_vars = vhost_include["vars"]
+        self.assertEqual(vhost_vars["nginx_service_prefix"], "mail_mcp")
+        self.assertEqual(vhost_vars["nginx_service_vhost_name"], "mail-mcp")
+        self.assertIn(
+            "mail_mcp_auth_proxy_port", vhost_vars["nginx_service_upstream"]
+        )
+        self.assertNotIn(
+            "mail_mcp_http_port", vhost_vars["nginx_service_upstream"]
+        )
+        self.assertIs(vhost_vars["nginx_service_proxy_buffering"], False)
+        self.assertNotIn("nginx_service_subpath", vhost_vars)
 
         svcs = {
             t["ansible.builtin.systemd_service"]["name"]: t[
@@ -158,7 +184,7 @@ class TestMailMcpRole(unittest.TestCase):
     def test_configure_assertions(self) -> None:
         tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(tasks, list)
-        assert_task = tasks[0]
+        preflight_tasks = [tasks[0], tasks[1]]
         raw_defaults = load_yaml(DEFAULTS_PATH)
         assert isinstance(raw_defaults, dict)
         base_vars = dict(raw_defaults)
@@ -168,11 +194,6 @@ class TestMailMcpRole(unittest.TestCase):
                 "mail_mcp_origin_domain": "origin.example.com",
                 "mail_mcp_certbot_enabled": False,
             }
-        )
-        certbot_email_err = (
-            "Invalid mail_mcp_certbot_email: required when "
-            "mail_mcp_certbot_enabled is true, must contain no "
-            "whitespace, and must not start with '-'."
         )
         cases = (
             ProbeCase("valid_defaults", {}, expect_pass=True),
@@ -266,12 +287,42 @@ class TestMailMcpRole(unittest.TestCase):
                     "mail_mcp_certbot_email": "",
                 },
                 expect_pass=False,
-                expected_errors=(certbot_email_err,),
+                expected_errors=("Invalid nginx_certbot_email",),
+            ),
+            ProbeCase(
+                "leading_dash_origin_rejected",
+                {"mail_mcp_origin_domain": "-bad.example.com"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_cert_domain",),
+            ),
+            ProbeCase(
+                "bad_certbot_webroot_rejected_before_mutation",
+                {"mail_mcp_certbot_webroot": "/var/lib/../etc"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_certbot_webroot",),
+            ),
+            ProbeCase(
+                "bad_client_max_body_size_rejected_before_mutation",
+                {"mail_mcp_client_max_body_size": "25MB"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_client_max_body_size",),
+            ),
+            ProbeCase(
+                "bad_trusted_proxies_rejected_before_mutation",
+                {"mail_mcp_trusted_proxies": ["999.999.999.999/999"]},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_trusted_proxies",),
+            ),
+            ProbeCase(
+                "bad_real_ip_header_rejected_before_mutation",
+                {"mail_mcp_real_ip_header": "Bad Header"},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_real_ip_header",),
             ),
         )
         run_assertion_probe_batch(
             self,
-            tasks=[assert_task],
+            tasks=preflight_tasks,
             base_vars=base_vars,
             cases=cases,
         )
@@ -280,43 +331,30 @@ class TestMailMcpRole(unittest.TestCase):
         self,
     ) -> None:
         cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
-        vhost_tasks = load_yaml(
-            REPO_ROOT / "roles" / "nginx" / "tasks" / "vhost.yml"
-        )
         assert isinstance(cfg_tasks, list)
-        assert isinstance(vhost_tasks, list)
-        vhost_include = next(
-            t
-            for t in cfg_tasks
-            if isinstance(t, dict)
-            and t.get("ansible.builtin.include_role")
-            == {"name": "nginx", "tasks_from": "vhost.yml"}
-        )
-        upstream_expr = vhost_include["vars"]["nginx_upstream"]
-        vhost_assert_task = vhost_tasks[0]
-        base_vars = load_nginx_vhost_base_vars(
+        preflight_task = cfg_tasks[1]
+        defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+        base_vars = dict(defaults)
+        base_vars.update(
             {
+                "mail_mcp_domain": "https://mail.example.com",
+                "mail_mcp_origin_domain": "origin.example.com",
+                "mail_mcp_certbot_enabled": False,
                 "mail_mcp_auth_proxy_port": 8002,
-                "nginx_vhost_name": "mail-mcp",
-                "nginx_cert_domain": "origin.example.com",
-                "nginx_server_names": ["origin.example.com"],
-                "nginx_client_max_body_size": "25M",
             }
         )
         tasks = [
-            {
-                "name": "Compute mail-mcp nginx_upstream",
-                "ansible.builtin.set_fact": {
-                    "nginx_upstream": upstream_expr,
-                },
-            },
+            preflight_task,
             {
                 "name": "Verify formatted nginx_upstream",
                 "ansible.builtin.assert": {
-                    "that": ["nginx_upstream == expected_upstream"]
+                    "that": [
+                        "_nginx_service_vhost.nginx_upstream "
+                        "== expected_upstream"
+                    ]
                 },
             },
-            vhost_assert_task,
         ]
         cases = (
             ProbeCase(

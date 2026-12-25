@@ -2,10 +2,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from urllib.parse import urlsplit
 
 _TRUE_STRINGS = frozenset({"1", "on", "t", "true", "y", "yes"})
 _FALSE_STRINGS = frozenset({"", "0", "f", "false", "n", "no", "off"})
+_NGINX_VHOST_OPTION_KEYS = (
+    "certbot_enabled",
+    "certbot_email",
+    "certbot_webroot",
+    "client_max_body_size",
+    "trusted_proxies",
+    "real_ip_header",
+    "proxy_buffering",
+    "proxy_request_buffering",
+    "proxy_read_timeout",
+    "upstream_keepalive",
+    "subpath",
+    "location_path",
+    "allow_edge_only",
+    "extra_location_config",
+    "restart_needed",
+)
 
 
 def _as_bool(value: object) -> bool:
@@ -125,6 +143,55 @@ def parse_nginx_upstream(
     }
 
 
+def build_nginx_vhost_vars(
+    service_vars: object,
+    nginx_defaults: object = None,
+) -> dict[str, object]:
+    """Build nginx_* vhost variables from service config and shared defaults."""
+    if not isinstance(service_vars, Mapping):
+        raise TypeError(
+            f"Expected service_vars mapping, got {type(service_vars).__name__}"
+        )
+    if nginx_defaults is not None and not isinstance(nginx_defaults, Mapping):
+        raise TypeError(
+            "Expected nginx_defaults mapping or None, "
+            f"got {type(nginx_defaults).__name__}"
+        )
+    defaults = nginx_defaults if nginx_defaults is not None else {}
+
+    vhost_name = service_vars.get("vhost_name", "")
+    origin_domain = service_vars.get("origin_domain", "")
+    domain = service_vars.get("domain", "")
+    upstream = service_vars.get("upstream", "")
+
+    public_host: str | None = None
+    if isinstance(domain, str) and domain:
+        try:
+            public_host = urlsplit(domain).hostname
+        except ValueError:
+            public_host = None
+
+    server_names: list[object] = []
+    if origin_domain != "":
+        server_names.append(origin_domain)
+    if public_host and public_host not in server_names:
+        server_names.append(public_host)
+
+    result: dict[str, object] = {
+        "nginx_vhost_name": vhost_name,
+        "nginx_cert_domain": origin_domain,
+        "nginx_server_names": server_names,
+        "nginx_upstream": upstream,
+    }
+    for key in _NGINX_VHOST_OPTION_KEYS:
+        nginx_key = f"nginx_{key}"
+        if key in service_vars:
+            result[nginx_key] = service_vars[key]
+        elif nginx_key in defaults:
+            result[nginx_key] = defaults[nginx_key]
+    return result
+
+
 class FilterModule:
     """Ansible Jinja2 filter plugin exposing potential-memory helpers."""
 
@@ -132,6 +199,7 @@ class FilterModule:
         """Return mapping of Jinja2 filter names to helper functions."""
         return {
             "pm_bracket_ipv6_host": bracket_ipv6_host,
+            "pm_build_nginx_vhost_vars": build_nginx_vhost_vars,
             "pm_nginx_sync_bunny": nginx_sync_bunny,
             "pm_parse_nginx_upstream": parse_nginx_upstream,
         }

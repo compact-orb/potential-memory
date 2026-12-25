@@ -21,6 +21,7 @@ import yaml
 from filter_plugins.pm_filters import FilterModule
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ROLES_DIR = REPO_ROOT / "roles"
 TEST_PLUGINS_DIR = REPO_ROOT / "test_plugins"
 FILTER_PLUGINS_DIR = REPO_ROOT / "filter_plugins"
 NGINX_DEFAULTS_PATH = REPO_ROOT / "roles" / "nginx" / "defaults" / "main.yml"
@@ -472,6 +473,12 @@ def run_assertion_probe_batch(
             f"{FILTER_PLUGINS_DIR}:{existing_filters}"
             if existing_filters
             else str(FILTER_PLUGINS_DIR)
+        )
+        existing_roles = env.get("ANSIBLE_ROLES_PATH", "")
+        env["ANSIBLE_ROLES_PATH"] = (
+            f"{ROLES_DIR}:{existing_roles}"
+            if existing_roles
+            else str(ROLES_DIR)
         )
 
         res = subprocess.run(

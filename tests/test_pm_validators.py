@@ -28,6 +28,11 @@ class TestPmValidators(unittest.TestCase):
             "pm_gcm_dns_domain",
             "pm_subpath",
             "pm_nginx_location_path",
+            "pm_nginx_vhost_name",
+            "pm_nginx_client_max_body_size",
+            "pm_nginx_real_ip_header",
+            "pm_nginx_proxy_read_timeout",
+            "pm_nginx_upstream_keepalive",
             "pm_env_map",
             "pm_http_redirect_code",
             "pm_sequence",
@@ -454,6 +459,121 @@ class TestPmValidators(unittest.TestCase):
         for bad in invalid:
             with self.subTest(invalid=bad):
                 self.assertFalse(pv.is_nginx_location_path(bad))
+
+    def test_is_nginx_vhost_name(self) -> None:
+        for val in ("a", "vaultwarden", "gcm-control", "mail-mcp", "app-01"):
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_nginx_vhost_name(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            123,
+            "BadName",
+            "bad_name",
+            "-leading-dash",
+            "bad.name",
+            "bad name",
+            "bad\nname",
+        )
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_nginx_vhost_name(bad))
+
+    def test_is_nginx_client_max_body_size(self) -> None:
+        for val in ("0", "64k", "64K", "10m", "25M", "525M", "1g", "2G"):
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_nginx_client_max_body_size(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            10,
+            True,
+            "-10M",
+            "10MB",
+            "10t",
+            " 10M",
+            "10M;",
+            "10M\n",
+            "M",
+        )
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_nginx_client_max_body_size(bad))
+
+    def test_is_nginx_real_ip_header(self) -> None:
+        for val in (
+            "X-Forwarded-For",
+            "x-forwarded-for",
+            "CF-Connecting-IP",
+            "X-Real-IP",
+            "Header123",
+        ):
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_nginx_real_ip_header(val))
+
+        invalid: tuple[object, ...] = (
+            "",
+            None,
+            123,
+            "X_Forwarded_For",
+            "Bad Header",
+            "X-Real-IP;",
+            "X-Real-IP\n",
+        )
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_nginx_real_ip_header(bad))
+
+    def test_is_nginx_proxy_read_timeout(self) -> None:
+        for val in ("", 0, 60, "0", "60", "3600s", "5m", "1h", "2d"):
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_nginx_proxy_read_timeout(val))
+        self.assertFalse(
+            pv.is_nginx_proxy_read_timeout("", allow_empty=False)
+        )
+
+        invalid: tuple[object, ...] = (
+            None,
+            True,
+            False,
+            -1,
+            60.5,
+            "-5s",
+            "60S",
+            "60ms",
+            "60x",
+            " 60s",
+            "60s;",
+            "60s\n",
+            ["60s"],
+        )
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_nginx_proxy_read_timeout(bad))
+
+    def test_is_nginx_upstream_keepalive(self) -> None:
+        for val in (0, 1, 16, "0", "16"):
+            with self.subTest(valid=val):
+                self.assertTrue(pv.is_nginx_upstream_keepalive(val))
+
+        invalid: tuple[object, ...] = (
+            None,
+            True,
+            False,
+            -1,
+            "-1",
+            16.0,
+            "",
+            " 16",
+            "16a",
+            "16\n",
+            [16],
+        )
+        for bad in invalid:
+            with self.subTest(invalid=bad):
+                self.assertFalse(pv.is_nginx_upstream_keepalive(bad))
 
     def test_is_env_map(self) -> None:
         for val in (

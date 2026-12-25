@@ -1,13 +1,12 @@
 ---
+# Shared NGINX/Certbot defaults (mail_mcp_certbot_enabled,
+# mail_mcp_certbot_email, mail_mcp_certbot_webroot,
+# mail_mcp_allow_edge_only, mail_mcp_trusted_proxies,
+# mail_mcp_real_ip_header) fall back to roles/nginx/defaults/main.yml
+# unless overridden in /etc/ansible/local-vars.yml.
 mail_mcp_enabled: false
 mail_mcp_domain: ""
 mail_mcp_origin_domain: ""
-mail_mcp_certbot_enabled: true
-mail_mcp_certbot_email: ""
-mail_mcp_certbot_webroot: /var/lib/certbot/webroot
-mail_mcp_allow_edge_only: false
-mail_mcp_trusted_proxies: []
-mail_mcp_real_ip_header: X-Forwarded-For
 mail_mcp_client_max_body_size: 25M
 mail_mcp_http_host: "127.0.0.1"
 mail_mcp_http_port: 8001

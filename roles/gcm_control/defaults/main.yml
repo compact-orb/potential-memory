@@ -1,13 +1,12 @@
 ---
+# Shared NGINX/Certbot defaults (gcm_control_certbot_enabled,
+# gcm_control_certbot_email, gcm_control_certbot_webroot,
+# gcm_control_allow_edge_only, gcm_control_trusted_proxies,
+# gcm_control_real_ip_header) fall back to roles/nginx/defaults/main.yml
+# unless overridden in /etc/ansible/local-vars.yml.
 gcm_control_enabled: false
 gcm_control_domain: ""
 gcm_control_origin_domain: ""
-gcm_control_certbot_enabled: true
-gcm_control_certbot_email: ""
-gcm_control_certbot_webroot: /var/lib/certbot/webroot
-gcm_control_allow_edge_only: false
-gcm_control_trusted_proxies: []
-gcm_control_real_ip_header: X-Forwarded-For
 gcm_control_socket_path: /run/gcm-control/control.sock
 gcm_control_client_max_body_size: 64k
 # Lowercase non-.local RFC-1123 domain (<=253 chars; rejects "local" and
