@@ -109,26 +109,31 @@ class TestVaultwardenRole(unittest.TestCase):
                 "empty_folder",
                 {"vaultwarden_web_vault_folder": ""},
                 expect_pass=False,
+                expected_errors=("Invalid vaultwarden_web_vault_folder",),
             ),
             ProbeCase(
                 "relative_folder",
                 {"vaultwarden_web_vault_folder": "web-vault"},
                 expect_pass=False,
+                expected_errors=("Invalid vaultwarden_web_vault_folder",),
             ),
             ProbeCase(
                 "traversal_folder",
                 {"vaultwarden_web_vault_folder": "/usr/share/../etc"},
                 expect_pass=False,
+                expected_errors=("Invalid vaultwarden_web_vault_folder",),
             ),
             ProbeCase(
                 "semicolon_folder",
                 {"vaultwarden_web_vault_folder": "/usr/share/bad;path"},
                 expect_pass=False,
+                expected_errors=("Invalid vaultwarden_web_vault_folder",),
             ),
             ProbeCase(
                 "newline_folder",
                 {"vaultwarden_web_vault_folder": "/usr/share/bad\npath"},
                 expect_pass=False,
+                expected_errors=("Invalid vaultwarden_web_vault_folder",),
             ),
         )
         run_assertion_probe_batch(
@@ -641,36 +646,71 @@ class TestVaultwardenRole(unittest.TestCase):
                 "http_domain_rejected",
                 {"vaultwarden_domain": "http://vault.example.com"},
                 expect_pass=False,
+                expected_errors=("Invalid vaultwarden_domain",),
             ),
             ProbeCase(
                 "leading_dash_origin_rejected",
                 {"vaultwarden_origin_domain": "-bad.example.com"},
                 expect_pass=False,
+                expected_errors=("Invalid vaultwarden_origin_domain",),
             ),
             ProbeCase(
                 "mismatched_subpath_rejected",
                 {"vaultwarden_subpath": "/mismatch"},
                 expect_pass=False,
+                expected_errors=("Invalid vaultwarden_subpath",),
+            ),
+            ProbeCase(
+                "non_string_domain_with_subpath_rejected",
+                {
+                    "vaultwarden_domain": 123,
+                    "vaultwarden_subpath": "/secret",
+                },
+                expect_pass=False,
+                expected_errors=(
+                    "Invalid vaultwarden_domain",
+                    "Invalid vaultwarden_subpath",
+                ),
             ),
             ProbeCase(
                 "lowercase_extra_env_key_rejected",
                 {"vaultwarden_extra_env": {"bad_key": "1"}},
                 expect_pass=False,
+                expected_errors=("Invalid vaultwarden_extra_env",),
             ),
             ProbeCase(
                 "multiline_extra_env_value_rejected",
                 {"vaultwarden_extra_env": {"GOOD_KEY": "a\nb"}},
                 expect_pass=False,
+                expected_errors=("Invalid vaultwarden_extra_env",),
+            ),
+            ProbeCase(
+                "non_mapping_extra_env_rejected",
+                {"vaultwarden_extra_env": ["SMTP_PORT=587"]},
+                expect_pass=False,
+                expected_errors=("Invalid vaultwarden_extra_env",),
             ),
             ProbeCase(
                 "empty_certbot_email_rejected",
                 {"vaultwarden_certbot_email": ""},
                 expect_pass=False,
+                expected_errors=(
+                    "Invalid vaultwarden_certbot_email: required when "
+                    "vaultwarden_certbot_enabled is true, must contain no "
+                    "whitespace, and must not start with '-'.",
+                ),
             ),
             ProbeCase(
                 "leading_dash_certbot_email_rejected",
                 {"vaultwarden_certbot_email": "-bad@example.com"},
                 expect_pass=False,
+                expected_errors=("must not start with '-'",),
+            ),
+            ProbeCase(
+                "whitespace_certbot_email_rejected",
+                {"vaultwarden_certbot_email": "a b@example.com"},
+                expect_pass=False,
+                expected_errors=("must contain no whitespace",),
             ),
         )
         run_assertion_probe_batch(

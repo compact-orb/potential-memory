@@ -2,41 +2,71 @@
 - name: Validate Vaultwarden configuration variables
   ansible.builtin.assert:
     that:
-      - vaultwarden_domain is match('^https://[^\\s]+\\Z')
-      - >-
-        (vaultwarden_domain
-         | regex_replace('^https://([^/:]+).*$', '\\1'))
-        is match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\\Z')
-      - >-
-        vaultwarden_origin_domain is
-        match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\\Z')
-      - >-
-        (vaultwarden_subpath | length == 0)
-        or ((vaultwarden_domain.rstrip('/')
-             | regex_replace('^https://[^/]+', ''))
-            == vaultwarden_subpath)
-      - >-
-        (not (vaultwarden_certbot_enabled | bool))
-        or ((vaultwarden_certbot_email | length > 0)
-            and (vaultwarden_certbot_email is match('^[^-\\s][^\\s]*\\Z')))
-      - vaultwarden_web_vault_folder is match('^/[A-Za-z0-9._/-]+\\Z')
-      - "'..' not in vaultwarden_web_vault_folder.split('/')"
-      - vaultwarden_extra_env is mapping
-      - >-
-        (vaultwarden_extra_env.keys() | list
-         | select('match', '^[A-Z_][A-Z0-9_]*\\Z') | list | length)
-        == (vaultwarden_extra_env | length)
-      - >-
-        (vaultwarden_extra_env.values() | list | map('string')
-         | reject('search', '[\\r\\n]') | list | length)
-        == (vaultwarden_extra_env | length)
-    fail_msg: >-
-      Set vaultwarden_domain (https://<host>[:port][/path]),
-      vaultwarden_origin_domain (hostname), matching vaultwarden_subpath,
-      valid vaultwarden_web_vault_folder (absolute path without '..'),
-      valid vaultwarden_extra_env (uppercase keys, single-line values),
-      and vaultwarden_certbot_email when Certbot is enabled.
-    quiet: true
+      - item.ok | bool
+    fail_msg: "{{ item.fail_msg }}"
+  loop:
+    - name: vaultwarden_domain
+      ok: >-
+        {{ vaultwarden_domain is string
+           and (vaultwarden_domain is match('^https://[^\s]+\Z'))
+           and ((vaultwarden_domain | ansible.builtin.urlsplit('hostname'))
+                is string)
+           and ((vaultwarden_domain | ansible.builtin.urlsplit('hostname'))
+                is match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z')) }}
+      fail_msg: >-
+        Invalid vaultwarden_domain: must be an https:// URL with a valid
+        hostname.
+    - name: vaultwarden_origin_domain
+      ok: >-
+        {{ vaultwarden_origin_domain is string
+           and (vaultwarden_origin_domain is match(
+             '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z'
+           )) }}
+      fail_msg: >-
+        Invalid vaultwarden_origin_domain: must be a valid hostname.
+    - name: vaultwarden_subpath
+      ok: >-
+        {{ vaultwarden_subpath is string
+           and ((vaultwarden_subpath | length == 0)
+                or (vaultwarden_domain is string
+                    and ((vaultwarden_domain.rstrip('/')
+                          | regex_replace('^https://[^/]+', ''))
+                         == vaultwarden_subpath))) }}
+      fail_msg: >-
+        Invalid vaultwarden_subpath: must be empty or match the path portion
+        of vaultwarden_domain.
+    - name: vaultwarden_certbot_email
+      ok: >-
+        {{ (not (vaultwarden_certbot_enabled | bool))
+           or ((vaultwarden_certbot_email is string)
+               and (vaultwarden_certbot_email | length > 0)
+               and (vaultwarden_certbot_email is match('^[^-\s][^\s]*\Z'))) }}
+      fail_msg: >-
+        Invalid vaultwarden_certbot_email: required when
+        vaultwarden_certbot_enabled is true, must contain no whitespace, and
+        must not start with '-'.
+    - name: vaultwarden_web_vault_folder
+      ok: >-
+        {{ vaultwarden_web_vault_folder is string
+           and (vaultwarden_web_vault_folder is match('^/[A-Za-z0-9._/-]+\Z'))
+           and ('..' not in vaultwarden_web_vault_folder.split('/')) }}
+      fail_msg: >-
+        Invalid vaultwarden_web_vault_folder: must be an absolute path
+        without '..'.
+    - name: vaultwarden_extra_env
+      ok: >-
+        {{ vaultwarden_extra_env is mapping
+           and ((vaultwarden_extra_env.keys() | list
+                 | select('match', '^[A-Z_][A-Z0-9_]*\Z') | list | length)
+                == (vaultwarden_extra_env | length))
+           and ((vaultwarden_extra_env.values() | list | map('string')
+                 | reject('search', '[\r\n]') | list | length)
+                == (vaultwarden_extra_env | length)) }}
+      fail_msg: >-
+        Invalid vaultwarden_extra_env: must be a mapping with uppercase keys
+        and single-line values.
+  loop_control:
+    label: "{{ item.name }}"
 
 # Vaultwarden service configuration (secrets stay out of git)
 
