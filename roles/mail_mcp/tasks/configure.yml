@@ -130,13 +130,10 @@
     _mail_mcp_public_host: >-
       {{ mail_mcp_domain | ansible.builtin.urlsplit('hostname') }}
 
-- name: Configure shared NGINX and Certbot base
+- name: Configure shared NGINX base
   ansible.builtin.include_role:
     name: nginx
     tasks_from: base.yml
-  vars:
-    nginx_certbot_enabled: "{{ mail_mcp_certbot_enabled }}"
-    nginx_certbot_webroot: "{{ mail_mcp_certbot_webroot }}"
 
 - name: Configure mail-mcp NGINX virtual host (via mcp-auth-proxy)
   ansible.builtin.include_role:

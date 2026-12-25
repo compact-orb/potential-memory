@@ -124,6 +124,7 @@ class TestMailMcpRole(unittest.TestCase):
                 {"name": "nginx", "tasks_from": "vhost.yml"},
             ],
         )
+        self.assertNotIn("vars", includes[0])
         vhost_vars = includes[1]["vars"]
         self.assertEqual(vhost_vars["nginx_vhost_name"], "mail-mcp")
         self.assertIn("mail_mcp_auth_proxy_port", vhost_vars["nginx_upstream"])

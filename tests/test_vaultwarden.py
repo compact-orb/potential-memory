@@ -189,17 +189,18 @@ class TestVaultwardenRole(unittest.TestCase):
         tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(tasks, list)
         includes = [
-            t["ansible.builtin.include_role"]
+            t
             for t in tasks
             if isinstance(t, dict) and "ansible.builtin.include_role" in t
         ]
         self.assertEqual(
-            includes,
+            [t["ansible.builtin.include_role"] for t in includes],
             [
                 {"name": "nginx", "tasks_from": "base.yml"},
                 {"name": "nginx", "tasks_from": "vhost.yml"},
             ],
         )
+        self.assertNotIn("vars", includes[0])
 
     def test_backup_script_help_and_validation_errors(self) -> None:
         help_res = subprocess.run(

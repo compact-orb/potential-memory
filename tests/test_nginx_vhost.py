@@ -525,24 +525,34 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertLess(reload_idx, restart_idx)
         self.assertLess(restart_idx, record_idx)
 
-        base_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "base.yml")
+        base_entry_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "base.yml")
+        base_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "base_setup.yml")
+        assert isinstance(base_entry_tasks, list)
         assert isinstance(base_tasks, list)
-        self.assertFalse(
-            any(
-                isinstance(t, dict)
-                and t.get("ansible.builtin.meta") == "flush_handlers"
-                for t in base_tasks
-            ),
-            msg="roles/nginx/tasks/base.yml must not use meta: flush_handlers",
-        )
-        for task in base_tasks:
-            if not isinstance(task, dict):
-                continue
-            notify = task.get("notify")
-            if isinstance(notify, str):
-                self.assertNotEqual(notify, "Reload systemd manager")
-            elif isinstance(notify, list):
-                self.assertNotIn("Reload systemd manager", notify)
+        for label, task_list in (
+            ("base.yml", base_entry_tasks),
+            ("base_setup.yml", base_tasks),
+        ):
+            self.assertFalse(
+                any(
+                    isinstance(t, dict)
+                    and t.get("ansible.builtin.meta")
+                    in ("flush_handlers", "end_host")
+                    for t in task_list
+                ),
+                msg=(
+                    f"roles/nginx/tasks/{label} must not use "
+                    "meta: flush_handlers or meta: end_host"
+                ),
+            )
+            for task in task_list:
+                if not isinstance(task, dict):
+                    continue
+                notify = task.get("notify")
+                if isinstance(notify, str):
+                    self.assertNotEqual(notify, "Reload systemd manager")
+                elif isinstance(notify, list):
+                    self.assertNotIn("Reload systemd manager", notify)
         daemon_reloads = [
             t
             for t in base_tasks
@@ -935,7 +945,7 @@ class TestNginxVhostRole(unittest.TestCase):
         )
 
     def test_nginx_base_assertions(self) -> None:
-        base_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "base.yml")
+        base_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "base_setup.yml")
         defaults = load_yaml(NGINX_DEFAULTS_PATH)
         assert isinstance(base_tasks, list)
         assert isinstance(defaults, dict)
@@ -952,6 +962,22 @@ class TestNginxVhostRole(unittest.TestCase):
             and t.get("ansible.builtin.file", {}).get("state") == "directory"
         )
         self.assertLess(assert_idx, mkdir_idx)
+
+        mkdir_loop = base_tasks[mkdir_idx].get("loop", [])
+        self.assertNotIn("{{ nginx_certbot_webroot }}", mkdir_loop)
+        self.assertFalse(
+            any(
+                isinstance(t, dict)
+                and t.get("ansible.builtin.systemd_service", {}).get("name")
+                == "certbot.timer"
+                for t in base_tasks
+            ),
+            msg="base_setup.yml must not manage certbot.timer",
+        )
+        self.assertEqual(
+            base_tasks[-1].get("ansible.builtin.set_fact"),
+            {"_nginx_base_configured": True},
+        )
 
         assert_task = base_tasks[assert_idx]
         base_vars = {
@@ -1010,6 +1036,272 @@ class TestNginxVhostRole(unittest.TestCase):
             base_vars=base_vars,
             cases=cases,
         )
+
+    def test_nginx_base_runs_once_per_play_and_in_check_mode(self) -> None:
+        self.assertIsNotNone(shutil.which("ansible-playbook"))
+        base_entry = load_yaml(NGINX_ROLE_DIR / "tasks" / "base.yml")
+        base_setup = load_yaml(NGINX_ROLE_DIR / "tasks" / "base_setup.yml")
+        assert isinstance(base_entry, list)
+        assert isinstance(base_setup, list)
+        self.assertEqual(len(base_entry), 1)
+        include_task = base_entry[0]
+        self.assertEqual(
+            include_task.get("ansible.builtin.include_tasks"),
+            "base_setup.yml",
+        )
+        self.assertIn("_nginx_base_configured", str(include_task.get("when")))
+
+        mark_task = copy.deepcopy(base_setup[-1])
+        self.assertEqual(
+            mark_task.get("ansible.builtin.set_fact"),
+            {"_nginx_base_configured": True},
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            role_dir = tmp / "roles" / "nginx"
+            (role_dir / "defaults").mkdir(parents=True)
+            (role_dir / "tasks").mkdir(parents=True)
+            shutil.copy2(
+                NGINX_DEFAULTS_PATH,
+                role_dir / "defaults" / "main.yml",
+            )
+            shutil.copy2(
+                NGINX_ROLE_DIR / "tasks" / "base.yml",
+                role_dir / "tasks" / "base.yml",
+            )
+            (role_dir / "tasks" / "base_setup.yml").write_text(
+                yaml.safe_dump(
+                    [
+                        {
+                            "name": "Count base setup executions",
+                            "ansible.builtin.set_fact": {
+                                "_base_run_count": (
+                                    "{{ (_base_run_count | default(0)"
+                                    " | int) + 1 }}"
+                                ),
+                            },
+                        },
+                        mark_task,
+                    ],
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+            pb = tmp / "multi_service.yml"
+            pb.write_text(
+                yaml.safe_dump(
+                    [
+                        {
+                            "name": "Include nginx base.yml three times",
+                            "hosts": "localhost",
+                            "connection": "local",
+                            "gather_facts": False,
+                            "tasks": [
+                                {
+                                    "name": "First service includes base",
+                                    "ansible.builtin.include_role": {
+                                        "name": "nginx",
+                                        "tasks_from": "base.yml",
+                                    },
+                                },
+                                {
+                                    "name": "Second service includes base",
+                                    "ansible.builtin.include_role": {
+                                        "name": "nginx",
+                                        "tasks_from": "base.yml",
+                                    },
+                                },
+                                {
+                                    "name": "Third service includes base",
+                                    "ansible.builtin.include_role": {
+                                        "name": "nginx",
+                                        "tasks_from": "base.yml",
+                                    },
+                                },
+                                {
+                                    "name": "Assert base_setup ran once",
+                                    "ansible.builtin.assert": {
+                                        "that": [
+                                            "_base_run_count | int == 1",
+                                            "_nginx_base_configured | bool",
+                                        ],
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+            for extra_args in ([], ["--check", "--diff"]):
+                with self.subTest(args=extra_args):
+                    res = subprocess.run(
+                        [
+                            "ansible-playbook",
+                            "--inventory=localhost,",
+                            *extra_args,
+                            str(pb),
+                        ],
+                        cwd=tmp,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=30,
+                    )
+                    self.assertEqual(
+                        res.returncode,
+                        0,
+                        msg=f"stdout={res.stdout}\nstderr={res.stderr}",
+                    )
+                    self.assertEqual(
+                        res.stdout.count("Count base setup executions"),
+                        1,
+                        msg=res.stdout,
+                    )
+                    self.assertEqual(
+                        res.stdout.count("skipping: [localhost]"),
+                        2,
+                        msg=res.stdout,
+                    )
+
+    def test_vhost_certbot_webroot_and_timer_decoupled_from_order(
+        self,
+    ) -> None:
+        self.assertIsNotNone(shutil.which("ansible-playbook"))
+        vhost_tasks = load_yaml(NGINX_ROLE_DIR / "tasks" / "vhost.yml")
+        assert isinstance(vhost_tasks, list)
+
+        block_idx = next(
+            i
+            for i, t in enumerate(vhost_tasks)
+            if isinstance(t, dict) and "block" in t
+        )
+        webroot_idx, webroot_task = next(
+            (i, t)
+            for i, t in enumerate(vhost_tasks)
+            if isinstance(t, dict)
+            and t.get("ansible.builtin.file", {}).get("path")
+            == "{{ nginx_certbot_webroot }}"
+        )
+        self.assertGreater(webroot_idx, 0)
+        self.assertLess(webroot_idx, block_idx)
+        webroot_cfg = webroot_task["ansible.builtin.file"]
+        self.assertEqual(webroot_cfg["state"], "directory")
+        self.assertEqual(webroot_cfg["owner"], "root")
+        self.assertEqual(webroot_cfg["group"], "root")
+        self.assertEqual(webroot_cfg["mode"], "0755")
+        self.assertEqual(
+            webroot_task.get("when"), "nginx_certbot_enabled | bool"
+        )
+
+        timer_task = next(
+            t
+            for t in vhost_tasks
+            if isinstance(t, dict)
+            and t.get("ansible.builtin.systemd_service", {}).get("name")
+            == "certbot.timer"
+        )
+        timer_cfg = timer_task["ansible.builtin.systemd_service"]
+        self.assertIs(timer_cfg["enabled"], True)
+        self.assertEqual(
+            timer_cfg["state"],
+            "{{ 'started' if systemd_is_booted else omit }}",
+        )
+        self.assertEqual(
+            timer_task.get("when"), "nginx_certbot_enabled | bool"
+        )
+
+        # Execute live Ansible play: first service has Certbot disabled,
+        # second service has Certbot enabled with a custom webroot.
+        local_webroot_task = copy.deepcopy(webroot_task)
+        local_webroot_task["ansible.builtin.file"].pop("owner", None)
+        local_webroot_task["ansible.builtin.file"].pop("group", None)
+        timer_when = copy.deepcopy(timer_task["when"])
+        timer_state_expr = timer_cfg["state"]
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            svc1_webroot = tmp / "svc1-webroot"
+            svc2_webroot = tmp / "svc2-custom-webroot"
+            pb = tmp / "certbot_order.yml"
+            pb.write_text(
+                yaml.safe_dump(
+                    [
+                        {
+                            "name": "Verify mixed-service Certbot vhost tasks",
+                            "hosts": "localhost",
+                            "connection": "local",
+                            "gather_facts": False,
+                            "vars": {"systemd_is_booted": True},
+                            "tasks": [
+                                {
+                                    **copy.deepcopy(local_webroot_task),
+                                    "vars": {
+                                        "nginx_vhost_name": "svc1",
+                                        "nginx_certbot_enabled": False,
+                                        "nginx_certbot_webroot": str(
+                                            svc1_webroot
+                                        ),
+                                    },
+                                },
+                                {
+                                    "name": "Simulate svc1 certbot.timer",
+                                    "ansible.builtin.set_fact": {
+                                        "_svc1_timer_state": timer_state_expr,
+                                    },
+                                    "vars": {"nginx_certbot_enabled": False},
+                                    "when": copy.deepcopy(timer_when),
+                                },
+                                {
+                                    **copy.deepcopy(local_webroot_task),
+                                    "vars": {
+                                        "nginx_vhost_name": "svc2",
+                                        "nginx_certbot_enabled": True,
+                                        "nginx_certbot_webroot": str(
+                                            svc2_webroot
+                                        ),
+                                    },
+                                },
+                                {
+                                    "name": "Simulate svc2 certbot.timer",
+                                    "ansible.builtin.set_fact": {
+                                        "_svc2_timer_state": timer_state_expr,
+                                    },
+                                    "vars": {"nginx_certbot_enabled": True},
+                                    "when": copy.deepcopy(timer_when),
+                                },
+                                {
+                                    "name": "Assert svc2 enabled timer",
+                                    "ansible.builtin.assert": {
+                                        "that": [
+                                            "_svc1_timer_state is undefined",
+                                            "_svc2_timer_state == 'started'",
+                                        ],
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                ["ansible-playbook", "--inventory=localhost,", str(pb)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(
+                res.returncode,
+                0,
+                msg=f"stdout={res.stdout}\nstderr={res.stderr}",
+            )
+            self.assertFalse(svc1_webroot.exists())
+            self.assertTrue(svc2_webroot.is_dir())
 
 
 if __name__ == "__main__":

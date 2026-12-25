@@ -104,6 +104,8 @@ class TestGcmControlRole(unittest.TestCase):
                 {"name": "nginx", "tasks_from": "vhost.yml"},
             ],
         )
+        _, base_include = includes[0]
+        self.assertNotIn("vars", base_include)
         vhost_idx, vhost_include = includes[1]
         vhost_vars = vhost_include["vars"]
         self.assertEqual(vhost_vars["nginx_vhost_name"], "gcm-control")
