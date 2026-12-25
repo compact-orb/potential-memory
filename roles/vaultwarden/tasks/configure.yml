@@ -67,12 +67,42 @@
         and single-line values.
     - name: vaultwarden_rocket_address
       ok: >-
-        {{ vaultwarden_rocket_address is string
-           and (vaultwarden_rocket_address is match(
-             '^[A-Za-z0-9]([A-Za-z0-9.:-]*[A-Za-z0-9])?\Z'
-           )) }}
+        {%- set _h = vaultwarden_rocket_address -%}
+        {%- set _hex = '^[0-9A-Fa-f]{1,4}\Z' -%}
+        {%- set _v4 =
+          '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}'
+          ~ '(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\Z' -%}
+        {%- if _h is not string -%}
+          false
+        {%- elif ':' not in _h -%}
+          {{ _h is match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z') }}
+        {%- elif '::' in _h -%}
+          {%- set _halves = _h.split('::') -%}
+          {%- set _l = _halves[0].split(':') if _halves[0] else [] -%}
+          {%- set _r = _halves[1].split(':') if _halves[1] else [] -%}
+          {%- set _has_v4 = (_r | length > 0) and ('.' in _r[-1]) -%}
+          {%- set _r_hex = _r[:-1] if _has_v4 else _r -%}
+          {%- set _groups = (_l | length) + (_r_hex | length)
+            + (2 if _has_v4 else 0) -%}
+          {{ (_halves | length == 2)
+             and (_groups <= 7)
+             and ((_l | select('match', _hex) | list | length)
+                  == (_l | length))
+             and ((_r_hex | select('match', _hex) | list | length)
+                  == (_r_hex | length))
+             and ((not _has_v4) or (_r[-1] is match(_v4))) }}
+        {%- else -%}
+          {%- set _p = _h.split(':') -%}
+          {%- set _has_v4 = '.' in _p[-1] -%}
+          {%- set _p_hex = _p[:-1] if _has_v4 else _p -%}
+          {{ ((_has_v4 and (_p | length == 7) and (_p[-1] is match(_v4)))
+              or ((not _has_v4) and (_p | length == 8)))
+             and ((_p_hex | select('match', _hex) | list | length)
+                  == (_p_hex | length)) }}
+        {%- endif -%}
       fail_msg: >-
-        Invalid vaultwarden_rocket_address: must be a valid IP or hostname.
+        Invalid vaultwarden_rocket_address: must be a bare hostname, IPv4
+        address, or unbracketed IPv6 address (without brackets or port).
     - name: vaultwarden_rocket_port
       ok: >-
         {{ vaultwarden_rocket_port is not boolean
@@ -172,7 +202,9 @@
     nginx_server_names: >-
       {{ [vaultwarden_origin_domain, _vaultwarden_public_host] | unique }}
     nginx_upstream: >-
-      http://{{ vaultwarden_rocket_address }}:{{ vaultwarden_rocket_port }}
+      http://{{ ('[' ~ vaultwarden_rocket_address ~ ']')
+                if (':' in vaultwarden_rocket_address)
+                else vaultwarden_rocket_address }}:{{ vaultwarden_rocket_port }}
     nginx_certbot_enabled: "{{ vaultwarden_certbot_enabled }}"
     nginx_certbot_email: "{{ vaultwarden_certbot_email }}"
     nginx_certbot_webroot: "{{ vaultwarden_certbot_webroot }}"
