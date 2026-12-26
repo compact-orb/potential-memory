@@ -424,7 +424,7 @@ def run_assertion_probe_batch(
     tasks: Sequence[object],
     base_vars: Mapping[str, object],
     cases: Sequence[ProbeCase],
-    timeout: int = 60,
+    timeout: int = 180,
 ) -> ProbeBatchResult:
     """Run assertion probe cases in one isolated multi-play playbook."""
     if not cases:

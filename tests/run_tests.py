@@ -80,6 +80,7 @@ def run_module(
         env = os.environ.copy()
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["TMPDIR"] = tmp_dir
+        env["ANSIBLE_LOCAL_TEMP"] = tmp_dir
         env.pop("GNUPGHOME", None)
         proc = subprocess.run(
             [sys.executable, "-m", "unittest", module],

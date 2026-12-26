@@ -114,6 +114,9 @@ class TestRunModuleIsolation(unittest.TestCase):
                 '        tmpdir = os.environ["TMPDIR"]\n'
                 "        self.assertTrue(Path(tmpdir).is_dir())\n"
                 '        self.assertEqual(\n'
+                '            os.environ.get("ANSIBLE_LOCAL_TEMP"), tmpdir\n'
+                "        )\n"
+                '        self.assertEqual(\n'
                 '            os.environ.get("PYTHONDONTWRITEBYTECODE"), "1"\n'
                 "        )\n"
                 '        self.assertNotIn("GNUPGHOME", os.environ)\n'
