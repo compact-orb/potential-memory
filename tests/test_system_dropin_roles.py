@@ -119,6 +119,7 @@ ROLE_TEST_MODULES: dict[str, tuple[str, ...]] = {
     "network": ("test_network.py",),
     "nginx": (
         "test_nginx_edge.py",
+        "test_nginx_edge_concurrency.py",
         "test_nginx_vhost.py",
         "test_nginx_vhost_simulation.py",
     ),
