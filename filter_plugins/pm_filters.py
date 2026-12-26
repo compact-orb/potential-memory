@@ -62,15 +62,28 @@ def nginx_vhost_option_keys(_unused: object = None) -> list[str]:
     return list(_NGINX_VHOST_OPTION_KEYS)
 
 
+_IMMUTABLE_SCALAR_TYPES = (str, int, float, bool)
+
+
+def _copy_vhost_value(value: object) -> object:
+    """Return immutable scalars as-is and deep-copy mutable values."""
+    if value is None or isinstance(value, _IMMUTABLE_SCALAR_TYPES):
+        return value
+    return copy.deepcopy(value)
+
+
 def normalize_nginx_vhost(vhost: object) -> dict[str, object]:
     """Merge canonical per-vhost defaults into *vhost*, preserving None."""
     if not isinstance(vhost, Mapping):
         raise TypeError(
             f"Expected nginx_vhost mapping, got {type(vhost).__name__}"
         )
-    normalized: dict[str, object] = copy.deepcopy(_NGINX_VHOST_DEFAULTS)
+    normalized: dict[str, object] = {
+        key: _copy_vhost_value(value)
+        for key, value in _NGINX_VHOST_DEFAULTS.items()
+    }
     for key, value in vhost.items():
-        normalized[str(key)] = copy.deepcopy(value)
+        normalized[str(key)] = _copy_vhost_value(value)
     return normalized
 
 

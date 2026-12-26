@@ -446,6 +446,14 @@ class TestPmFilters(unittest.TestCase):
         first["nginx_extra_location_config"].append("add_header X-Test 1;")
         self.assertEqual(second["nginx_extra_location_config"], [])
 
+        # Mutating caller-supplied containers must not affect normalized output.
+        caller_proxies = ["10.0.0.0/8"]
+        copied = pf.normalize_nginx_vhost(
+            {"nginx_trusted_proxies": caller_proxies}
+        )
+        caller_proxies.append("192.0.2.0/24")
+        self.assertEqual(copied["nginx_trusted_proxies"], ["10.0.0.0/8"])
+
         for bad in (None, "not-a-mapping", ["nginx_vhost_name"]):
             with self.subTest(bad=bad):
                 with self.assertRaises(TypeError):
