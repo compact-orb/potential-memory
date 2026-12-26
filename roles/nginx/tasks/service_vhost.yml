@@ -6,6 +6,10 @@
        else 'vhost.yml' }}
   vars:
     nginx_var_prefix: "{{ nginx_service_vhost.prefix }}"
+    # Build nginx_vhost in task-scoped vars rather than set_fact to preserve
+    # host-fact isolation across opt-in service roles. Skip
+    # <prefix>_restart_needed lookup because callers pass restart_needed as an
+    # invocation-scoped flag (nginx_service_restart_needed).
     nginx_vhost: >-
       {%- set _prefix = nginx_service_vhost.prefix -%}
       {%- set _resolved = {
