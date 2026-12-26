@@ -2,56 +2,20 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
 
-_HOSTNAME_RE = re.compile(
-    r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\Z",
-    re.ASCII,
+from plugin_utils.pm_validation import (
+    is_abs_path,
+    is_hostname,
+    is_ipv6,
+    is_port,
 )
-_DOTTED_NUMERIC_RE = re.compile(r"\A[0-9]+(?:\.[0-9]+)+\Z", re.ASCII)
-_PORT_STR_RE = re.compile(r"\A[0-9]{1,5}\Z", re.ASCII)
-_ABS_PATH_RE = re.compile(r"\A/[A-Za-z0-9._/-]+\Z", re.ASCII)
+
 _UPSTREAM_PATH_RE = re.compile(r"\A/[A-Za-z0-9._~/-]*\Z", re.ASCII)
 
 
-def _is_ipv4(value: str) -> bool:
-    try:
-        ipaddress.IPv4Address(value)
-    except ValueError:
-        return False
-    return True
-
-
-def _is_ipv6(value: str) -> bool:
-    if "%" in value:
-        return False
-    try:
-        ipaddress.IPv6Address(value)
-    except ValueError:
-        return False
-    return True
-
-
-def _is_hostname(value: str) -> bool:
-    if not value or len(value) > 253 or not _HOSTNAME_RE.match(value):
-        return False
-    if _DOTTED_NUMERIC_RE.match(value):
-        return _is_ipv4(value)
-    return True
-
-
-def _is_abs_socket_path(value: str) -> bool:
-    if not _ABS_PATH_RE.match(value):
-        return False
-    if ".." in value.split("/") or value.endswith("/"):
-        return False
-    return True
-
-
 def _valid_url_port(port_str: str) -> bool:
-    return bool(_PORT_STR_RE.match(port_str)) and 1 <= int(port_str) <= 65535
+    return len(port_str) <= 5 and is_port(port_str)
 
 
 def parse_nginx_upstream(
@@ -78,7 +42,7 @@ def parse_nginx_upstream(
 
     if upstream.startswith("http://unix:"):
         sock_path = upstream[len("http://unix:"):]
-        if not _is_abs_socket_path(sock_path):
+        if not is_abs_path(sock_path, allow_trailing_slash=False):
             raise ValueError(f"Invalid nginx_upstream URL: {upstream!r}")
         socket = f"unix:{sock_path}"
         base = (
@@ -121,7 +85,7 @@ def parse_nginx_upstream(
         if "]" not in hostport:
             raise ValueError(f"Invalid nginx_upstream URL: {upstream!r}")
         host_part, port_part = hostport[1:].split("]", 1)
-        if not _is_ipv6(host_part):
+        if not is_ipv6(host_part):
             raise ValueError(f"Invalid nginx_upstream URL: {upstream!r}")
         if port_part:
             if not (
@@ -134,7 +98,7 @@ def parse_nginx_upstream(
         host = host_part
     else:
         parts = hostport.split(":")
-        if len(parts) > 2 or not _is_hostname(parts[0]):
+        if len(parts) > 2 or not is_hostname(parts[0]):
             raise ValueError(f"Invalid nginx_upstream URL: {upstream!r}")
         host = parts[0]
         if len(parts) == 2:

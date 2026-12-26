@@ -2,45 +2,30 @@
 
 from __future__ import annotations
 
-import importlib.util
 import ipaddress
 import re
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from types import ModuleType
 from urllib.parse import urlsplit
 
-_PM_UPSTREAM_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "plugin_utils"
-    / "pm_upstream.py"
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
+
+from plugin_utils.pm_upstream import parse_nginx_upstream  # noqa: E402
+from plugin_utils.pm_validation import (  # noqa: E402
+    ASCII_DIGITS_RE as _ASCII_DIGITS_RE,
+    HOSTNAME_RE as _HOSTNAME_RE,
+    is_abs_path,
+    is_hostname,
+    is_ipv6,
+    is_port,
 )
+from plugin_utils.pm_validation import is_ipv4  # noqa: E402, F401
 
-
-def _load_pm_upstream() -> ModuleType:
-    """Load plugin_utils/pm_upstream.py relative to this plugin file."""
-    spec = importlib.util.spec_from_file_location(
-        "_pm_upstream", _PM_UPSTREAM_PATH
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Unable to load {_PM_UPSTREAM_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_PM_UPSTREAM = _load_pm_upstream()
-
-_HOSTNAME_RE = re.compile(
-    r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\Z",
-    re.ASCII,
-)
-_DOTTED_NUMERIC_RE = re.compile(r"\A[0-9]+(?:\.[0-9]+)+\Z", re.ASCII)
-_ASCII_DIGITS_RE = re.compile(r"\A[0-9]+\Z", re.ASCII)
 _PREFIX_LEN_RE = re.compile(r"\A[0-9]{1,3}\Z", re.ASCII)
 _DNS_PORT_RE = re.compile(r"\A[1-9][0-9]{0,4}\Z", re.ASCII)
-_ABS_PATH_RE = re.compile(r"\A/[A-Za-z0-9._/-]+\Z", re.ASCII)
 _SUBPATH_RE = re.compile(
     r"\A/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*\Z",
     re.ASCII,
@@ -66,28 +51,6 @@ _NGINX_PROXY_READ_TIMEOUT_RE = re.compile(r"\A[0-9]+[smhd]?\Z", re.ASCII)
 _HTTP_REDIRECT_CODES = frozenset({301, 302, 307, 308})
 
 
-def is_ipv4(value: object) -> bool:
-    """Return True if *value* is a valid IPv4 address string."""
-    if not isinstance(value, str):
-        return False
-    try:
-        ipaddress.IPv4Address(value)
-    except ValueError:
-        return False
-    return True
-
-
-def is_ipv6(value: object) -> bool:
-    """Return True if *value* is a valid unbracketed IPv6 address string."""
-    if not isinstance(value, str) or "%" in value:
-        return False
-    try:
-        ipaddress.IPv6Address(value)
-    except ValueError:
-        return False
-    return True
-
-
 def is_ip_address(value: object) -> bool:
     """Return True if *value* is a valid IPv4 or unbracketed IPv6 address."""
     if not isinstance(value, str) or "%" in value:
@@ -96,17 +59,6 @@ def is_ip_address(value: object) -> bool:
         ipaddress.ip_address(value)
     except ValueError:
         return False
-    return True
-
-
-def is_hostname(value: object) -> bool:
-    """Return True if *value* is a valid ASCII hostname or IPv4 address."""
-    if not isinstance(value, str) or not value or len(value) > 253:
-        return False
-    if not _HOSTNAME_RE.match(value):
-        return False
-    if _DOTTED_NUMERIC_RE.match(value):
-        return is_ipv4(value)
     return True
 
 
@@ -139,34 +91,6 @@ def is_cidr(value: object) -> bool:
     if not isinstance(value, str) or "/" not in value:
         return False
     return is_ip_or_cidr(value)
-
-
-def is_port(
-    value: object,
-    min_port: int = 1,
-    max_port: int = 65535,
-) -> bool:
-    """Return True if *value* is a non-boolean int or digit string in range."""
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
-        port = value
-    elif isinstance(value, str) and _ASCII_DIGITS_RE.match(value):
-        port = int(value)
-    else:
-        return False
-    return min_port <= port <= max_port
-
-
-def is_abs_path(value: object, allow_trailing_slash: bool = True) -> bool:
-    """Return True if *value* is a safe absolute path without '..' segments."""
-    if not isinstance(value, str) or not _ABS_PATH_RE.match(value):
-        return False
-    if ".." in value.split("/"):
-        return False
-    if not allow_trailing_slash and value.endswith("/"):
-        return False
-    return True
 
 
 def is_certbot_email(value: object) -> bool:
@@ -210,7 +134,7 @@ def is_https_origin_url(value: object) -> bool:
 def is_nginx_upstream(value: object) -> bool:
     """Return True for valid http://, https://, or http://unix: upstreams."""
     try:
-        _PM_UPSTREAM.parse_nginx_upstream(value)
+        parse_nginx_upstream(value)
     except ValueError:
         return False
     return True
