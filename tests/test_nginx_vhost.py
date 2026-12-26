@@ -42,23 +42,24 @@ class TestNginxVhostRole(unittest.TestCase):
 
     def test_nginx_vhost_template_modes_and_multi_host(self) -> None:
         env = make_jinja_env(NGINX_TEMPLATES_DIR)
-        base_ctx = load_yaml(NGINX_DEFAULTS_PATH)
-        assert isinstance(base_ctx, dict)
-        ctx = dict(base_ctx)
-        ctx.update(
-            {
-                "nginx_vhost_name": "vaultwarden",
-                "nginx_cert_domain": "origin.example.com",
-                "nginx_server_names": [
-                    "origin.example.com",
-                    "vault.example.com",
-                    "origin.example.com",
-                ],
-                "nginx_upstream": "http://127.0.0.1:8000",
-                "nginx_client_max_body_size": "525M",
-                "nginx_trusted_proxies": ["10.0.0.0/8", "192.0.2.1"],
-            }
-        )
+        vhost: dict[str, object] = {
+            "nginx_vhost_name": "vaultwarden",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": [
+                "origin.example.com",
+                "vault.example.com",
+                "origin.example.com",
+            ],
+            "nginx_upstream": "http://127.0.0.1:8000",
+            "nginx_client_max_body_size": "525M",
+            "nginx_trusted_proxies": ["10.0.0.0/8", "192.0.2.1"],
+        }
+        ctx: dict[str, object] = {
+            "nginx_vhost": vhost,
+            "nginx_bunny_cdn_enabled": False,
+            "nginx_firewall_enabled": False,
+            "nginx_firewall_allow_bunny": True,
+        }
 
         ctx["_nginx_tls_ready"] = False
         bootstrap = env.get_template("vhost.conf.j2").render(ctx)
@@ -104,9 +105,9 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertIn("real_ip_recursive on;", tls)
         self.assertNotIn("proxy_buffering off;", tls)
 
-        ctx["nginx_proxy_buffering"] = False
-        ctx["nginx_proxy_request_buffering"] = False
-        ctx["nginx_extra_location_config"] = ["proxy_set_header X-Test 1;"]
+        vhost["nginx_proxy_buffering"] = False
+        vhost["nginx_proxy_request_buffering"] = False
+        vhost["nginx_extra_location_config"] = ["proxy_set_header X-Test 1;"]
         sse = env.get_template("vhost.conf.j2").render(ctx)
         self.assertIn("gzip off;", sse)
         self.assertIn("proxy_buffering off;", sse)
@@ -115,16 +116,16 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertIn("proxy_send_timeout 3600s;", sse)
         self.assertIn("proxy_set_header X-Test 1;", sse)
 
-        ctx["nginx_vhost_name"] = "mail-mcp"
-        ctx["nginx_upstream"] = "http://127.0.0.1:9000/mcp"
+        vhost["nginx_vhost_name"] = "mail-mcp"
+        vhost["nginx_upstream"] = "http://127.0.0.1:9000/mcp"
         mcp = env.get_template("vhost.conf.j2").render(ctx)
         self.assertIn("upstream mail_mcp_backend {", mcp)
         self.assertIn("server 127.0.0.1:9000;", mcp)
         self.assertIn("proxy_pass http://mail_mcp_backend/mcp;", mcp)
 
-        ctx["nginx_vhost_name"] = "secure-app"
-        ctx["nginx_upstream"] = "https://backend.internal"
-        ctx["nginx_real_ip_header"] = "x-forwarded-for"
+        vhost["nginx_vhost_name"] = "secure-app"
+        vhost["nginx_upstream"] = "https://backend.internal"
+        vhost["nginx_real_ip_header"] = "x-forwarded-for"
         https_up = env.get_template("vhost.conf.j2").render(ctx)
         self.assertIn("server backend.internal:443;", https_up)
         self.assertIn("proxy_pass https://secure_app_backend;", https_up)
@@ -133,34 +134,28 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertIn("proxy_ssl_name backend.internal;", https_up)
         self.assertIn("real_ip_recursive on;", https_up)
 
-        ctx["nginx_upstream"] = "https://backend.internal:8443"
+        vhost["nginx_upstream"] = "https://backend.internal:8443"
         https_port = env.get_template("vhost.conf.j2").render(ctx)
         self.assertIn("server backend.internal:8443;", https_port)
         self.assertIn("proxy_ssl_name backend.internal;", https_port)
 
-        ctx["nginx_upstream"] = "https://[2001:db8::1]:8443"
+        vhost["nginx_upstream"] = "https://[2001:db8::1]:8443"
         https_v6_port = env.get_template("vhost.conf.j2").render(ctx)
         self.assertIn("server [2001:db8::1]:8443;", https_v6_port)
         self.assertIn("proxy_ssl_name 2001:db8::1;", https_v6_port)
 
-        ctx["nginx_upstream"] = "https://[2001:db8::1]"
+        vhost["nginx_upstream"] = "https://[2001:db8::1]"
         https_v6 = env.get_template("vhost.conf.j2").render(ctx)
         self.assertIn("server [2001:db8::1]:443;", https_v6)
         self.assertIn("proxy_ssl_name 2001:db8::1;", https_v6)
 
     def test_nginx_vhost_ipv6_upstream_rendering(self) -> None:
         env = make_jinja_env(NGINX_TEMPLATES_DIR)
-        raw_defaults = load_yaml(NGINX_DEFAULTS_PATH)
-        assert isinstance(raw_defaults, dict)
-        base_ctx = dict(raw_defaults)
-        base_ctx.update(
-            {
-                "nginx_vhost_name": "vaultwarden",
-                "nginx_cert_domain": "origin.example.com",
-                "nginx_server_names": ["origin.example.com"],
-                "_nginx_tls_ready": True,
-            }
-        )
+        base_vhost: dict[str, object] = {
+            "nginx_vhost_name": "vaultwarden",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": ["origin.example.com"],
+        }
 
         for upstream, expected_server in (
             ("http://[::1]:8000", "[::1]:8000"),
@@ -169,42 +164,44 @@ class TestNginxVhostRole(unittest.TestCase):
             ("https://[2001:db8::1]:8443", "[2001:db8::1]:8443"),
             ("https://[2001:db8::1]", "[2001:db8::1]:443"),
         ):
-            ctx = dict(base_ctx)
-            ctx["nginx_upstream"] = upstream
-            ctx["nginx_upstream_keepalive"] = 16
+            vhost = dict(base_vhost)
+            vhost["nginx_upstream"] = upstream
+            vhost["nginx_upstream_keepalive"] = 16
+            ctx: dict[str, object] = {
+                "nginx_vhost": vhost,
+                "nginx_bunny_cdn_enabled": False,
+                "nginx_firewall_enabled": False,
+                "nginx_firewall_allow_bunny": True,
+                "_nginx_tls_ready": True,
+            }
             rendered = env.get_template("vhost.conf.j2").render(ctx)
             self.assertIn(f"server {expected_server};", rendered)
             self.assertIn("keepalive 16;", rendered)
 
-            ctx["nginx_upstream_keepalive"] = 0
+            vhost["nginx_upstream_keepalive"] = 0
             no_ka = env.get_template("vhost.conf.j2").render(ctx)
             self.assertNotIn("upstream ", no_ka)
             self.assertIn(f"proxy_pass {upstream};", no_ka)
 
     def test_nginx_vhost_subpath_edge_only_rendering_and_guards(self) -> None:
         env = make_jinja_env(NGINX_TEMPLATES_DIR)
-        raw_defaults = load_yaml(NGINX_DEFAULTS_PATH)
-        assert isinstance(raw_defaults, dict)
-        base_ctx = dict(raw_defaults)
-        base_ctx.update(
-            {
-                "nginx_vhost_name": "vaultwarden",
-                "nginx_cert_domain": "origin.example.com",
-                "nginx_server_names": ["origin.example.com"],
-                "nginx_upstream": "http://127.0.0.1:8000",
-                "_nginx_tls_ready": True,
-            }
-        )
+        vhost: dict[str, object] = {
+            "nginx_vhost_name": "vaultwarden",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": ["origin.example.com"],
+            "nginx_upstream": "http://127.0.0.1:8000",
+            "nginx_subpath": "/vault",
+            "nginx_allow_edge_only": True,
+        }
+        ctx: dict[str, object] = {
+            "nginx_vhost": vhost,
+            "nginx_bunny_cdn_enabled": True,
+            "nginx_firewall_enabled": False,
+            "nginx_firewall_allow_bunny": True,
+            "_nginx_tls_ready": True,
+        }
 
         # End-to-end subpath + Bunny CDN edge-only enforcement
-        ctx = dict(base_ctx)
-        ctx.update(
-            {
-                "nginx_subpath": "/vault",
-                "nginx_bunny_cdn_enabled": True,
-                "nginx_allow_edge_only": True,
-            }
-        )
         rendered = env.get_template("vhost.conf.j2").render(ctx)
         self.assertIn("if ($nginx_edge_allowed = 0) {", rendered)
         self.assertIn("include /etc/nginx/bunny-realip.conf;", rendered)
@@ -223,7 +220,7 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertIn("proxy_set_header X-Forwarded-Prefix /vault;", rendered)
 
         # keepalive=0 preserves literal upstream without trailing slash
-        ctx["nginx_upstream_keepalive"] = 0
+        vhost["nginx_upstream_keepalive"] = 0
         no_ka = env.get_template("vhost.conf.j2").render(ctx)
         self.assertIn("proxy_pass http://127.0.0.1:8000;", no_ka)
         self.assertNotIn("upstream ", no_ka)
@@ -249,15 +246,26 @@ class TestNginxVhostRole(unittest.TestCase):
             self.assertEqual(template_args.get("mode"), "0600")
 
         # Verify vhost.yml delegates validation to validate_vhost.yml with
-        # zero inline regex assertions in either file.
+        # zero inline regex assertions or dual-path fallbacks in any file.
         vhost_text = (NGINX_ROLE_DIR / "tasks" / "vhost.yml").read_text(
             encoding="utf-8"
         )
         validate_text = (
             NGINX_ROLE_DIR / "tasks" / "validate_vhost.yml"
         ).read_text(encoding="utf-8")
+        tmpl_text = (NGINX_TEMPLATES_DIR / "vhost.conf.j2").read_text(
+            encoding="utf-8"
+        )
         self.assertNotIn("is match(", vhost_text)
         self.assertNotIn("is match(", validate_text)
+        for label, text in (
+            ("vhost.yml", vhost_text),
+            ("validate_vhost.yml", validate_text),
+            ("vhost.conf.j2", tmpl_text),
+        ):
+            self.assertNotIn("if 'nginx_", text, msg=label)
+            self.assertNotIn("if ('nginx_", text, msg=label)
+            self.assertNotIn("if (nginx_vhost is defined", text, msg=label)
         self.assertEqual(
             vhost_tasks[0].get("ansible.builtin.include_tasks"),
             "validate_vhost.yml",
@@ -449,25 +457,26 @@ class TestNginxVhostRole(unittest.TestCase):
 
     def test_nginx_unix_upstream_and_location_path_rendering(self) -> None:
         env = make_jinja_env(NGINX_TEMPLATES_DIR)
-        base_ctx = load_yaml(NGINX_DEFAULTS_PATH)
-        assert isinstance(base_ctx, dict)
-        ctx = dict(base_ctx)
-        ctx.update(
-            {
-                "nginx_vhost_name": "gcm-control",
-                "nginx_cert_domain": "origin.example.com",
-                "nginx_server_names": [
-                    "origin.example.com",
-                    "gcm.example.com",
-                ],
-                "nginx_upstream": "http://unix:/run/gcm-control/control.sock",
-                "nginx_location_path": "/v1/",
-                "nginx_client_max_body_size": "64k",
-                "nginx_proxy_buffering": False,
-                "nginx_allow_edge_only": False,
-                "_nginx_tls_ready": True,
-            }
-        )
+        vhost: dict[str, object] = {
+            "nginx_vhost_name": "gcm-control",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": [
+                "origin.example.com",
+                "gcm.example.com",
+            ],
+            "nginx_upstream": "http://unix:/run/gcm-control/control.sock",
+            "nginx_location_path": "/v1/",
+            "nginx_client_max_body_size": "64k",
+            "nginx_proxy_buffering": False,
+            "nginx_allow_edge_only": False,
+        }
+        ctx: dict[str, object] = {
+            "nginx_vhost": vhost,
+            "nginx_bunny_cdn_enabled": False,
+            "nginx_firewall_enabled": False,
+            "nginx_firewall_allow_bunny": True,
+            "_nginx_tls_ready": True,
+        }
         rendered = env.get_template("vhost.conf.j2").render(ctx)
         self.assertIn("upstream gcm_control_backend {", rendered)
         self.assertIn("server unix:/run/gcm-control/control.sock;", rendered)
@@ -480,7 +489,7 @@ class TestNginxVhostRole(unittest.TestCase):
         self.assertIn("proxy_read_timeout 3600s;", rendered)
         self.assertNotIn("if ($nginx_edge_allowed = 0)", rendered)
 
-        ctx["nginx_upstream_keepalive"] = 0
+        vhost["nginx_upstream_keepalive"] = 0
         no_ka = env.get_template("vhost.conf.j2").render(ctx)
         self.assertNotIn("upstream ", no_ka)
         self.assertIn(

@@ -303,20 +303,21 @@ Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
   `nginx_var_prefix` (`nginx_service_vhost.prefix`) so `validate_vhost.yml`
   reports caller-prefixed variable names (such as `<prefix>_origin_domain` and
   `<prefix>_certbot_email`) on validation failure.
-- `tasks_from: validate_vhost.yml` runs 16 standalone preflight assertions
-  covering vhost naming, hostnames, paths, body size, proxy/keepalive options,
-  `subpath`/`location_path` mutual exclusivity, and Certbot email requirements.
-  It reads from `nginx_vhost` when set (falling back to flat `nginx_*`
-  variables for direct callers) and formats failure messages with
+- `tasks_from: validate_vhost.yml` asserts that `nginx_vhost` is a mapping,
+  merges canonical per-vhost defaults from `roles/nginx/defaults/main.yml` via
+  `pm_normalize_nginx_vhost` (preserving explicit `null` overrides), and runs
+  16 standalone preflight assertions covering vhost naming, hostnames, paths,
+  body size, proxy/keepalive options, `subpath`/`location_path` mutual
+  exclusivity, and Certbot email requirements. It formats failure messages with
   `nginx_var_prefix` (default `nginx`).
 - `tasks_from: vhost.yml` runs `validate_vhost.yml` (unless
   `nginx_skip_validation: true`), creates `nginx_certbot_webroot` and
   enables/starts `certbot.timer` when `nginx_certbot_enabled` is `true`,
   bootstraps an HTTP-only ACME webroot vhost to issue a Certbot cert when
   `fullchain.pem`/`privkey.pem` are missing, and renders
-  `/etc/nginx/conf.d/<nginx_vhost_name>.conf`. It accepts either the
-  task-scoped `nginx_vhost` dict from `service_vhost.yml` or flat `nginx_*`
-  variables directly.
+  `/etc/nginx/conf.d/<nginx_vhost_name>.conf`. It requires the task-scoped
+  `nginx_vhost` dict (supplied by `service_vhost.yml` or directly by callers)
+  and applies canonical per-vhost defaults via `pm_normalize_nginx_vhost`.
 - Host-wide shared defaults: `vaultwarden`, `gcm_control`, and `mail_mcp` omit
   the six shared NGINX/Certbot defaults (`nginx_certbot_email`,
   `nginx_certbot_enabled`, `nginx_certbot_webroot`, `nginx_allow_edge_only`,
@@ -324,9 +325,10 @@ Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
   defaults. Operators can set these once in `/etc/ansible/local-vars.yml` and
   override them per service via `<prefix>_<opt>` (for example,
   `vaultwarden_certbot_email` or `gcm_control_allow_edge_only`).
-- Required variables for direct `vhost.yml` calls: `nginx_vhost_name`,
-  `nginx_cert_domain`, `nginx_server_names`, `nginx_upstream`, and
-  `nginx_certbot_email` (when `nginx_certbot_enabled: true`).
+- Required keys in `nginx_vhost` for direct `vhost.yml` / `validate_vhost.yml`
+  calls: `nginx_vhost_name`, `nginx_cert_domain`, `nginx_server_names`,
+  `nginx_upstream`, and `nginx_certbot_email` (when
+  `nginx_certbot_enabled: true`).
 - Key optional variables (defaults in `roles/nginx/defaults/main.yml`):
   `nginx_proxy_buffering` (default `true`; set `false` for SSE services like
   `mail-mcp`, which also sets `gzip off;` and raises

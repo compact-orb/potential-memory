@@ -18,7 +18,7 @@ from pathlib import Path
 import jinja2
 import yaml
 
-from filter_plugins.pm_filters import FilterModule
+from filter_plugins.pm_filters import FilterModule, normalize_nginx_vhost
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROLES_DIR = REPO_ROOT / "roles"
@@ -278,22 +278,26 @@ def walk_tasks(
 def load_nginx_vhost_base_vars(
     overrides: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    """Load roles/nginx defaults with probe-safe certbot overrides."""
+    """Load roles/nginx host defaults and probe-safe nginx_vhost mapping."""
     raw_defaults = load_yaml(NGINX_DEFAULTS_PATH)
     if not isinstance(raw_defaults, dict):
         raise TypeError(
             f"Expected mapping in {NGINX_DEFAULTS_PATH}, "
             f"got {type(raw_defaults).__name__}"
         )
-    base_vars: dict[str, object] = copy.deepcopy(raw_defaults)
-    base_vars.update(
-        {
-            "nginx_certbot_enabled": False,
-            "nginx_certbot_email": "",
-        }
-    )
+    vhost_overrides: dict[str, object] = {
+        "nginx_certbot_enabled": False,
+        "nginx_certbot_email": "",
+    }
     if overrides is not None:
-        base_vars.update(copy.deepcopy(dict(overrides)))
+        vhost_overrides.update(copy.deepcopy(dict(overrides)))
+    vhost = normalize_nginx_vhost(vhost_overrides)
+    base_vars: dict[str, object] = {
+        key: copy.deepcopy(value)
+        for key, value in raw_defaults.items()
+        if key not in vhost
+    }
+    base_vars["nginx_vhost"] = vhost
     return base_vars
 
 

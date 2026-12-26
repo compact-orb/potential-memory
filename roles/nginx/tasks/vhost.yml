@@ -4,37 +4,22 @@
   when: not (nginx_skip_validation | default(false) | bool)
 
 - name: >-
-    Create Certbot webroot directory for
-    {{ nginx_vhost['nginx_vhost_name']
-       if (nginx_vhost is defined and 'nginx_vhost_name' in nginx_vhost)
-       else nginx_vhost_name }}
+    Create Certbot webroot directory for {{ nginx_vhost['nginx_vhost_name'] }}
   ansible.builtin.file:
     path: >-
-      {{ nginx_vhost['nginx_certbot_webroot']
-         if (nginx_vhost is defined
-             and 'nginx_certbot_webroot' in nginx_vhost)
-         else nginx_certbot_webroot }}
+      {{ (nginx_vhost | pm_normalize_nginx_vhost)['nginx_certbot_webroot'] }}
     state: directory
     owner: root
     group: root
     mode: '0755'
   when: >-
-    (nginx_vhost['nginx_certbot_enabled']
-     if (nginx_vhost is defined and 'nginx_certbot_enabled' in nginx_vhost)
-     else nginx_certbot_enabled) | bool
+    (nginx_vhost | pm_normalize_nginx_vhost)['nginx_certbot_enabled'] | bool
 
 - name: >-
-    Check existing TLS certificate for
-    {{ nginx_vhost['nginx_cert_domain']
-       if (nginx_vhost is defined and 'nginx_cert_domain' in nginx_vhost)
-       else nginx_cert_domain }}
+    Check existing TLS certificate for {{ nginx_vhost['nginx_cert_domain'] }}
   ansible.builtin.stat:
     path: >-
-      /etc/letsencrypt/live/{{
-        nginx_vhost['nginx_cert_domain']
-        if (nginx_vhost is defined and 'nginx_cert_domain' in nginx_vhost)
-        else nginx_cert_domain
-      }}/{{ item }}
+      /etc/letsencrypt/live/{{ nginx_vhost['nginx_cert_domain'] }}/{{ item }}
   loop:
     - fullchain.pem
     - privkey.pem
@@ -56,27 +41,19 @@
 - name: Bootstrap HTTP-only vhost and issue Certbot certificate
   when:
     - >-
-      (nginx_vhost['nginx_certbot_enabled']
-       if (nginx_vhost is defined and 'nginx_certbot_enabled' in nginx_vhost)
-       else nginx_certbot_enabled) | bool
+      (nginx_vhost | pm_normalize_nginx_vhost)['nginx_certbot_enabled'] | bool
     - not (_nginx_tls_ready | bool)
   block:
     - name: Render HTTP-only NGINX vhost for ACME webroot challenge
       ansible.builtin.template:
         src: vhost.conf.j2
-        dest: >-
-          /etc/nginx/conf.d/{{
-            nginx_vhost['nginx_vhost_name']
-            if (nginx_vhost is defined and 'nginx_vhost_name' in nginx_vhost)
-            else nginx_vhost_name
-          }}.conf
+        dest: "/etc/nginx/conf.d/{{ nginx_vhost['nginx_vhost_name'] }}.conf"
         owner: root
         group: root
         mode: '0600'
       no_log: >-
-        {{ ((nginx_vhost['nginx_subpath']
-             if (nginx_vhost is defined and 'nginx_subpath' in nginx_vhost)
-             else nginx_subpath) | length > 0) | bool }}
+        {{ ((nginx_vhost | pm_normalize_nginx_vhost)['nginx_subpath']
+            | length > 0) | bool }}
       register: _acme_vhost_template
 
     - name: Validate NGINX config before ACME start or reload
@@ -104,10 +81,8 @@
         - _acme_vhost_template.changed
         - not _acme_nginx_start.changed
         - >-
-          not ((nginx_vhost['nginx_restart_needed']
-                if (nginx_vhost is defined
-                    and 'nginx_restart_needed' in nginx_vhost)
-                else (nginx_restart_needed | default(false))) | bool)
+          not ((nginx_vhost | pm_normalize_nginx_vhost)
+               ['nginx_restart_needed'] | bool)
 
     # Full restart instead of reload so NGINX picks up new supplementary groups.
     - name: Restart nginx for ACME challenge config  # noqa: no-handler
@@ -118,10 +93,8 @@
       when:
         - systemd_is_booted
         - >-
-          (nginx_vhost['nginx_restart_needed']
-           if (nginx_vhost is defined
-               and 'nginx_restart_needed' in nginx_vhost)
-           else (nginx_restart_needed | default(false))) | bool
+          (nginx_vhost | pm_normalize_nginx_vhost)
+          ['nginx_restart_needed'] | bool
         - not _acme_nginx_start.changed
 
     - name: Record NGINX restart during ACME bootstrap
@@ -142,22 +115,14 @@
           - --webroot
           - --webroot-path
           - >-
-            {{ nginx_vhost['nginx_certbot_webroot']
-               if (nginx_vhost is defined
-                   and 'nginx_certbot_webroot' in nginx_vhost)
-               else nginx_certbot_webroot }}
+            {{ (nginx_vhost | pm_normalize_nginx_vhost)
+               ['nginx_certbot_webroot'] }}
           - --domain
-          - >-
-            {{ nginx_vhost['nginx_cert_domain']
-               if (nginx_vhost is defined
-                   and 'nginx_cert_domain' in nginx_vhost)
-               else nginx_cert_domain }}
+          - "{{ nginx_vhost['nginx_cert_domain'] }}"
           - --email
           - >-
-            {{ nginx_vhost['nginx_certbot_email']
-               if (nginx_vhost is defined
-                   and 'nginx_certbot_email' in nginx_vhost)
-               else nginx_certbot_email }}
+            {{ (nginx_vhost | pm_normalize_nginx_vhost)
+               ['nginx_certbot_email'] }}
       changed_when: true
       when: systemd_is_booted and not ansible_check_mode
 
@@ -166,8 +131,6 @@
         path: >-
           /etc/letsencrypt/live/{{
             nginx_vhost['nginx_cert_domain']
-            if (nginx_vhost is defined and 'nginx_cert_domain' in nginx_vhost)
-            else nginx_cert_domain
           }}/{{ item }}
       loop:
         - fullchain.pem
@@ -182,25 +145,16 @@
               | selectattr('stat.exists') | list | length) == 2 }}
 
 - name: >-
-    Render final NGINX vhost config for
-    {{ nginx_vhost['nginx_vhost_name']
-       if (nginx_vhost is defined and 'nginx_vhost_name' in nginx_vhost)
-       else nginx_vhost_name }}
+    Render final NGINX vhost config for {{ nginx_vhost['nginx_vhost_name'] }}
   ansible.builtin.template:
     src: vhost.conf.j2
-    dest: >-
-      /etc/nginx/conf.d/{{
-        nginx_vhost['nginx_vhost_name']
-        if (nginx_vhost is defined and 'nginx_vhost_name' in nginx_vhost)
-        else nginx_vhost_name
-      }}.conf
+    dest: "/etc/nginx/conf.d/{{ nginx_vhost['nginx_vhost_name'] }}.conf"
     owner: root
     group: root
     mode: '0600'
   no_log: >-
-    {{ ((nginx_vhost['nginx_subpath']
-         if (nginx_vhost is defined and 'nginx_subpath' in nginx_vhost)
-         else nginx_subpath) | length > 0) | bool }}
+    {{ ((nginx_vhost | pm_normalize_nginx_vhost)['nginx_subpath']
+        | length > 0) | bool }}
   notify: Reload nginx
 
 - name: Enable and start certbot.timer
@@ -209,6 +163,4 @@
     enabled: true
     state: "{{ 'started' if systemd_is_booted else omit }}"
   when: >-
-    (nginx_vhost['nginx_certbot_enabled']
-     if (nginx_vhost is defined and 'nginx_certbot_enabled' in nginx_vhost)
-     else nginx_certbot_enabled) | bool
+    (nginx_vhost | pm_normalize_nginx_vhost)['nginx_certbot_enabled'] | bool

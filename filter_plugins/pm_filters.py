@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -35,27 +36,42 @@ _NGINX_NON_VHOST_OPTION_KEYS = frozenset(
 )
 
 
-def _load_nginx_vhost_option_keys() -> tuple[str, ...]:
-    """Derive per-vhost option keys from roles/nginx/defaults/main.yml."""
+def _load_nginx_vhost_defaults() -> dict[str, object]:
+    """Load canonical per-vhost defaults from roles/nginx/defaults/main.yml."""
     with _NGINX_DEFAULTS_PATH.open(encoding="utf-8") as handle:
         raw = yaml.safe_load(handle)
     if not isinstance(raw, Mapping):
         raise ValueError(f"Expected YAML mapping in {_NGINX_DEFAULTS_PATH}")
-    return tuple(
-        key.removeprefix("nginx_")
-        for key in raw
+    return {
+        key: value
+        for key, value in raw.items()
         if isinstance(key, str)
         and key.startswith("nginx_")
         and key not in _NGINX_NON_VHOST_OPTION_KEYS
-    )
+    }
 
 
-_NGINX_VHOST_OPTION_KEYS = _load_nginx_vhost_option_keys()
+_NGINX_VHOST_DEFAULTS = _load_nginx_vhost_defaults()
+_NGINX_VHOST_OPTION_KEYS = tuple(
+    key.removeprefix("nginx_") for key in _NGINX_VHOST_DEFAULTS
+)
 
 
 def nginx_vhost_option_keys(_unused: object = None) -> list[str]:
     """Return authoritative per-vhost option keys from nginx defaults."""
     return list(_NGINX_VHOST_OPTION_KEYS)
+
+
+def normalize_nginx_vhost(vhost: object) -> dict[str, object]:
+    """Merge canonical per-vhost defaults into *vhost*, preserving None."""
+    if not isinstance(vhost, Mapping):
+        raise TypeError(
+            f"Expected nginx_vhost mapping, got {type(vhost).__name__}"
+        )
+    normalized: dict[str, object] = copy.deepcopy(_NGINX_VHOST_DEFAULTS)
+    for key, value in vhost.items():
+        normalized[str(key)] = copy.deepcopy(value)
+    return normalized
 
 
 def _as_bool(value: object) -> bool:
@@ -148,6 +164,7 @@ class FilterModule:
             "pm_build_nginx_vhost_vars": build_nginx_vhost_vars,
             "pm_nginx_sync_bunny": nginx_sync_bunny,
             "pm_nginx_vhost_option_keys": nginx_vhost_option_keys,
+            "pm_normalize_nginx_vhost": normalize_nginx_vhost,
             "pm_parse_nginx_upstream": parse_nginx_upstream,
             "pm_url_path": url_path,
         }
