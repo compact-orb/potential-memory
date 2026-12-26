@@ -19,7 +19,8 @@
 # nginx_location_path):
 #   nginx_subpath: path like "/vault" (no trailing slash). When set, HTTPS
 #                  requests outside it return 444, template tasks use no_log,
-#                  and nginx_upstream must have no path or trailing slash.
+#                  and nginx_upstream must not include a path, trailing slash,
+#                  or a Unix socket (http://unix:...).
 #
 # Optional prefix location (mutually exclusive with nginx_subpath):
 #   nginx_location_path: path like "/v1/" (starts and ends with '/'). When set,
