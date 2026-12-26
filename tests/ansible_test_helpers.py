@@ -297,6 +297,51 @@ def load_nginx_vhost_base_vars(
     return base_vars
 
 
+def make_nginx_preflight_probe_cases(prefix: str) -> tuple[ProbeCase, ...]:
+    """Return shared NGINX preflight-rejection ProbeCases for a role prefix."""
+    return (
+        ProbeCase(
+            "leading_dash_origin_rejected",
+            {f"{prefix}_origin_domain": "-bad.example.com"},
+            expect_pass=False,
+            expected_errors=(f"Invalid {prefix}_origin_domain",),
+        ),
+        ProbeCase(
+            "empty_certbot_email_rejected",
+            {
+                f"{prefix}_certbot_enabled": True,
+                f"{prefix}_certbot_email": "",
+            },
+            expect_pass=False,
+            expected_errors=(f"Invalid {prefix}_certbot_email",),
+        ),
+        ProbeCase(
+            "bad_certbot_webroot_rejected_before_mutation",
+            {f"{prefix}_certbot_webroot": "/var/lib/../etc"},
+            expect_pass=False,
+            expected_errors=(f"Invalid {prefix}_certbot_webroot",),
+        ),
+        ProbeCase(
+            "bad_client_max_body_size_rejected_before_mutation",
+            {f"{prefix}_client_max_body_size": "64kb"},
+            expect_pass=False,
+            expected_errors=(f"Invalid {prefix}_client_max_body_size",),
+        ),
+        ProbeCase(
+            "bad_trusted_proxies_rejected_before_mutation",
+            {f"{prefix}_trusted_proxies": ["999.999.999.999/999"]},
+            expect_pass=False,
+            expected_errors=(f"Invalid {prefix}_trusted_proxies",),
+        ),
+        ProbeCase(
+            "bad_real_ip_header_rejected_before_mutation",
+            {f"{prefix}_real_ip_header": "Bad Header"},
+            expect_pass=False,
+            expected_errors=(f"Invalid {prefix}_real_ip_header",),
+        ),
+    )
+
+
 def assert_disabled_role_skips(
     test_case: unittest.TestCase,
     role_dir: Path,
