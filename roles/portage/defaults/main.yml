@@ -23,6 +23,7 @@ portage_ebuild_repositories:
       - games-util/chiaki-ng
       - games-util/umu-launcher
       - media-gfx/vkbasalt-cli
+      - net-vpn/amneziawg-tools
   - name: steam-overlay
     sync_uri: https://github.com/compact-orb/steam-overlay.git
     sync_openpgp_key_path: /etc/portage/keys/compact-orb-overlay.asc
