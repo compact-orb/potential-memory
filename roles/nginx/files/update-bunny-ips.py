@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 DEFAULT_CONFIG = Path("/etc/nginx/edge-firewall.conf")
 DEFAULT_V4_URL = "https://api.bunny.net/system/edgeserverlist"
@@ -502,10 +503,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    cfg = load_config(args.config)
+class EdgeConfig(NamedTuple):
+    bunny_enabled: bool
+    fw_enabled: bool
+    fw_allow_bunny: bool
+    v4_url: str
+    v6_url: str
+    min_v4: int
+    min_v6: int
+    geo_path: Path
+    realip_path: Path
+    nft_path: Path
+    lock_path: Path
+    extra_v4: list[ipaddress.IPv4Network]
+    extra_v6: list[ipaddress.IPv6Network]
 
+
+def parse_config(
+    path: Path, lock_file: Path | None = None
+) -> EdgeConfig:
+    cfg = load_config(path)
     bunny_enabled = parse_bool(
         cfg.get("BUNNY_ENABLED", "false"), "BUNNY_ENABLED"
     )
@@ -517,8 +534,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     v4_url = cfg.get("BUNNY_IPV4_URL", DEFAULT_V4_URL)
     v6_url = cfg.get("BUNNY_IPV6_URL", DEFAULT_V6_URL)
-    min_v4 = parse_nonneg_int(cfg.get("MIN_IPV4_COUNT", "50"), "MIN_IPV4_COUNT")
-    min_v6 = parse_nonneg_int(cfg.get("MIN_IPV6_COUNT", "10"), "MIN_IPV6_COUNT")
+    min_v4 = parse_nonneg_int(
+        cfg.get("MIN_IPV4_COUNT", "50"), "MIN_IPV4_COUNT"
+    )
+    min_v6 = parse_nonneg_int(
+        cfg.get("MIN_IPV6_COUNT", "10"), "MIN_IPV6_COUNT"
+    )
     geo_path = Path(cfg.get("NGINX_BUNNY_GEO", "/etc/nginx/bunny-geo.conf"))
     realip_path = Path(
         cfg.get("NGINX_BUNNY_REALIP", "/etc/nginx/bunny-realip.conf")
@@ -526,8 +547,8 @@ def main(argv: list[str] | None = None) -> int:
     nft_path = Path(
         cfg.get("NFT_RULESET", "/etc/nftables.d/nginx-edge-filter.nft")
     )
-    if args.lock_file is not None:
-        lock_path = args.lock_file
+    if lock_file is not None:
+        lock_path = lock_file
     elif cfg.get("LOCK_FILE"):
         lock_path = Path(cfg["LOCK_FILE"])
     else:
@@ -538,47 +559,127 @@ def main(argv: list[str] | None = None) -> int:
         if item.strip()
     ]
     extra_v4, extra_v6 = parse_networks(extra_raw)
+    return EdgeConfig(
+        bunny_enabled=bunny_enabled,
+        fw_enabled=fw_enabled,
+        fw_allow_bunny=fw_allow_bunny,
+        v4_url=v4_url,
+        v6_url=v6_url,
+        min_v4=min_v4,
+        min_v6=min_v6,
+        geo_path=geo_path,
+        realip_path=realip_path,
+        nft_path=nft_path,
+        lock_path=lock_path,
+        extra_v4=extra_v4,
+        extra_v6=extra_v6,
+    )
 
-    bunny_v4: list[ipaddress.IPv4Network] = []
-    bunny_v6: list[ipaddress.IPv6Network] = []
-    if bunny_enabled and not args.skip_fetch:
-        raw_v4 = fetch_json_list(v4_url)
-        raw_v6 = fetch_json_list(v6_url)
-        bunny_v4, _ = parse_bunny_networks(raw_v4, family=4)
-        _, bunny_v6 = parse_bunny_networks(raw_v6, family=6)
-        if len(bunny_v4) < min_v4 or len(bunny_v6) < min_v6:
-            raise RuntimeError(
-                f"Bunny IP sanity floor failed: "
-                f"v4={len(bunny_v4)} (min {min_v4}), "
-                f"v6={len(bunny_v6)} (min {min_v6})"
-            )
 
+def _check_bunny_sanity_floor(
+    bunny_v4: list[ipaddress.IPv4Network],
+    bunny_v6: list[ipaddress.IPv6Network],
+    min_v4: int,
+    min_v6: int,
+) -> None:
+    if len(bunny_v4) < min_v4 or len(bunny_v6) < min_v6:
+        raise RuntimeError(
+            f"Bunny IP sanity floor failed: "
+            f"v4={len(bunny_v4)} (min {min_v4}), "
+            f"v6={len(bunny_v6)} (min {min_v6})"
+        )
+
+
+@contextlib.contextmanager
+def _exclusive_lock(lock_path: Path) -> Iterator[None]:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as lock_handle:
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
         try:
-            if bunny_enabled and not args.skip_fetch:
-                update_nginx_files(
-                    geo_path,
-                    realip_path,
-                    render_bunny_geo(bunny_v4, bunny_v6),
-                    render_bunny_realip(bunny_v4, bunny_v6),
-                )
-            elif fw_enabled and fw_allow_bunny:
-                bunny_v4, bunny_v6 = read_cached_geo(geo_path)
-
-            if fw_enabled:
-                combined_v4 = list(extra_v4)
-                combined_v6 = list(extra_v6)
-                if fw_allow_bunny:
-                    combined_v4.extend(bunny_v4)
-                    combined_v6.extend(bunny_v6)
-                collapsed_v4 = list(ipaddress.collapse_addresses(combined_v4))
-                collapsed_v6 = list(ipaddress.collapse_addresses(combined_v6))
-                ruleset = render_nft_ruleset(collapsed_v4, collapsed_v6)
-                update_nftables(nft_path, ruleset)
+            yield
         finally:
             fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+
+
+def _apply_config(
+    cfg: EdgeConfig,
+    *,
+    fetched_bunny: bool,
+    bunny_v4: list[ipaddress.IPv4Network],
+    bunny_v6: list[ipaddress.IPv6Network],
+) -> None:
+    effective_v4 = bunny_v4
+    effective_v6 = bunny_v6
+    if fetched_bunny and cfg.bunny_enabled:
+        _check_bunny_sanity_floor(
+            effective_v4, effective_v6, cfg.min_v4, cfg.min_v6
+        )
+        update_nginx_files(
+            cfg.geo_path,
+            cfg.realip_path,
+            render_bunny_geo(effective_v4, effective_v6),
+            render_bunny_realip(effective_v4, effective_v6),
+        )
+    elif cfg.fw_enabled and cfg.fw_allow_bunny:
+        effective_v4, effective_v6 = read_cached_geo(cfg.geo_path)
+
+    if cfg.fw_enabled:
+        combined_v4 = list(cfg.extra_v4)
+        combined_v6 = list(cfg.extra_v6)
+        if cfg.fw_allow_bunny:
+            combined_v4.extend(effective_v4)
+            combined_v6.extend(effective_v6)
+        collapsed_v4 = list(ipaddress.collapse_addresses(combined_v4))
+        collapsed_v6 = list(ipaddress.collapse_addresses(combined_v6))
+        ruleset = render_nft_ruleset(collapsed_v4, collapsed_v6)
+        update_nftables(cfg.nft_path, ruleset)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    initial_cfg = parse_config(args.config, args.lock_file)
+
+    fetched_bunny = False
+    bunny_v4: list[ipaddress.IPv4Network] = []
+    bunny_v6: list[ipaddress.IPv6Network] = []
+    if initial_cfg.bunny_enabled and not args.skip_fetch:
+        raw_v4 = fetch_json_list(initial_cfg.v4_url)
+        raw_v6 = fetch_json_list(initial_cfg.v6_url)
+        bunny_v4, _ = parse_bunny_networks(raw_v4, family=4)
+        _, bunny_v6 = parse_bunny_networks(raw_v6, family=6)
+        _check_bunny_sanity_floor(
+            bunny_v4, bunny_v6, initial_cfg.min_v4, initial_cfg.min_v6
+        )
+        fetched_bunny = True
+
+    lock_path = initial_cfg.lock_path
+    for attempt in range(2):
+        with _exclusive_lock(lock_path):
+            try:
+                live_cfg = parse_config(args.config, args.lock_file)
+            except FileNotFoundError:
+                print(
+                    f"WARNING: config file {args.config} disappeared; "
+                    "skipping update",
+                    file=sys.stderr,
+                )
+                return 0
+
+            if (
+                args.lock_file is None
+                and attempt == 0
+                and live_cfg.lock_path != lock_path
+            ):
+                lock_path = live_cfg.lock_path
+                continue
+
+            _apply_config(
+                live_cfg,
+                fetched_bunny=fetched_bunny,
+                bunny_v4=bunny_v4,
+                bunny_v6=bunny_v6,
+            )
+            return 0
 
     return 0
 
