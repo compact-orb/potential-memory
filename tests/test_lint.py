@@ -523,6 +523,57 @@ class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(missing_tool, result.stderr)
 
+    def test_run_unit_tests_invokes_parallel_runner_and_forwards_jobs(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            fake_bin = tmp / "bin"
+            fake_bin.mkdir()
+            record_file = tmp / "invocations.log"
+            fake_py = fake_bin / "python3"
+            fake_py.write_text(
+                "#!/usr/bin/env bash\n"
+                'if [[ "${1:-}" == "-c" ]]; then\n'
+                "    exit 0\n"
+                "fi\n"
+                f'printf "PYTHONDONTWRITEBYTECODE=%s\\n" '
+                f'"${{PYTHONDONTWRITEBYTECODE:-}}" > "{record_file}"\n'
+                f'printf "%s\\n" "$@" >> "{record_file}"\n',
+                encoding="utf-8",
+            )
+            fake_py.chmod(fake_py.stat().st_mode | stat.S_IXUSR)
+
+            base_env = os.environ.copy()
+            base_env["PATH"] = f"{fake_bin}:{base_env.get('PATH', '')}"
+            base_env.pop("TEST_JOBS", None)
+
+            default_res = _run_lint_func("run_unit_tests", tmp, env=base_env)
+            default_lines = record_file.read_text(
+                encoding="utf-8"
+            ).splitlines()
+
+            jobs_env = base_env.copy()
+            jobs_env["TEST_JOBS"] = "3"
+            jobs_res = _run_lint_func("run_unit_tests", tmp, env=jobs_env)
+            jobs_lines = record_file.read_text(encoding="utf-8").splitlines()
+
+        self.assertEqual(default_res.returncode, 0, msg=default_res.stderr)
+        self.assertEqual(
+            default_lines,
+            ["PYTHONDONTWRITEBYTECODE=1", "tests/run_tests.py"],
+        )
+        self.assertEqual(jobs_res.returncode, 0, msg=jobs_res.stderr)
+        self.assertEqual(
+            jobs_lines,
+            [
+                "PYTHONDONTWRITEBYTECODE=1",
+                "tests/run_tests.py",
+                "--jobs",
+                "3",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
