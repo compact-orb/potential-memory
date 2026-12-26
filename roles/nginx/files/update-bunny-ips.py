@@ -642,6 +642,9 @@ def main(argv: list[str] | None = None) -> int:
     fetched_bunny = False
     bunny_v4: list[ipaddress.IPv4Network] = []
     bunny_v6: list[ipaddress.IPv6Network] = []
+    # Defer fcntl.flock acquisition until after HTTP fetches and sanity-floor
+    # checks so slow network fetches do not block concurrent --skip-fetch runs
+    # (such as nginx-edge-firewall.service on boot).
     if initial_cfg.bunny_enabled and not args.skip_fetch:
         raw_v4 = fetch_json_list(initial_cfg.v4_url)
         raw_v6 = fetch_json_list(initial_cfg.v6_url)
