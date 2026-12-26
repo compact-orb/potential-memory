@@ -4,118 +4,27 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
-import importlib.util
 import io
 import ipaddress
 import os
 import subprocess
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from tests.ansible_test_helpers import parse_unit_sections
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-NGINX_FILES = REPO_ROOT / "roles" / "nginx" / "files"
-SCRIPT_PATH = NGINX_FILES / "update-bunny-ips.py"
-RELOAD_SCRIPT_PATH = NGINX_FILES / "reload-nginx.sh"
-
-
-def _load_module():
-    spec = importlib.util.spec_from_file_location(
-        "update_bunny_ips", SCRIPT_PATH
-    )
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+from tests.nginx_edge_test_helpers import (
+    NGINX_FILES,
+    RELOAD_SCRIPT_PATH,
+    SCRIPT_PATH,
+    load_update_bunny_ips_module,
+    write_edge_config,
+)
 
 
-class TestUpdateBunnyIps(unittest.TestCase):
-    """Offline tests for Bunny CDN IP updater and nftables generator."""
-
-    def test_config_parser_and_https_validation(self) -> None:
-        mod = _load_module()
-        with tempfile.TemporaryDirectory() as tmp_str:
-            cfg_path = Path(tmp_str) / "edge.conf"
-            cfg_path.write_text(
-                "# comment\n"
-                "  \n"
-                "BUNNY_ENABLED=true\n"
-                'EXTRA_CIDRS="203.0.113.10, 2001:db8::/32"\n',
-                encoding="utf-8",
-            )
-            cfg = mod.load_config(cfg_path)
-            self.assertEqual(cfg["BUNNY_ENABLED"], "true")
-            self.assertEqual(cfg["EXTRA_CIDRS"], "203.0.113.10, 2001:db8::/32")
-
-            cfg_path.write_text("EVIL_KEY=1\n", encoding="utf-8")
-            with self.assertRaises(ValueError):
-                mod.load_config(cfg_path)
-
-        with self.assertRaises(ValueError):
-            mod.fetch_json_list("http://insecure.example.com/list")
-
-        handler = mod._HttpsOnlyRedirectHandler()
-        with self.assertRaises(ValueError):
-            handler.redirect_request(
-                None, None, 302, "Found", {}, "http://downgrade.example.com/"
-            )
-
-    def test_render_nft_ruleset_omits_empty_elements(self) -> None:
-        mod = _load_module()
-        v4 = [ipaddress.IPv4Network("203.0.113.0/24")]
-        v6_only = [ipaddress.IPv6Network("2001:db8::/32")]
-
-        only_v4 = mod.render_nft_ruleset(v4, [])
-        self.assertIn("elements = { 203.0.113.0/24 }", only_v4)
-        self.assertEqual(only_v4.count("elements = {"), 1)
-        self.assertIn("tcp dport 443 drop", only_v4)
-        self.assertIn("policy accept;", only_v4)
-
-        only_v6 = mod.render_nft_ruleset([], v6_only)
-        self.assertIn("elements = { 2001:db8::/32 }", only_v6)
-        self.assertEqual(only_v6.count("elements = {"), 1)
-
-        with self.assertRaisesRegex(
-            ValueError,
-            "EXTRA_CIDRS.*FIREWALL_ALLOW_BUNNY.*NGINX_BUNNY_GEO",
-        ):
-            mod.render_nft_ruleset([], [])
-
-    def test_parse_bool_and_fetch_size_limit_diagnostics(self) -> None:
-        mod = _load_module()
-        with self.assertRaises(ValueError) as ctx:
-            mod.parse_bool("maybe", "BUNNY_ENABLED")
-        msg = str(ctx.exception)
-        for token in ("true", "1", "yes", "false", "0", "no"):
-            self.assertIn(token, msg)
-
-        class _FakeResp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                return False
-
-            def read(self, size: int = -1) -> bytes:
-                return b"x" * size
-
-        class _FakeOpener:
-            def open(self, _req, timeout: int = 30):
-                return _FakeResp()
-
-        with mock.patch.object(
-            mod.urllib.request, "build_opener", return_value=_FakeOpener()
-        ):
-            with self.assertRaises(ValueError) as size_ctx:
-                mod.fetch_json_list("https://api.bunny.net/oversized")
-        size_msg = str(size_ctx.exception)
-        self.assertIn(str(mod.MAX_RESPONSE_BYTES), size_msg)
-        self.assertIn("2 MiB", size_msg)
+class TestNginxEdgeUnitsAndReload(unittest.TestCase):
+    """Tests for reload-nginx.sh CLI behavior and edge systemd units."""
 
     def test_reload_nginx_help_and_argument_validation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
@@ -198,25 +107,150 @@ class TestUpdateBunnyIps(unittest.TestCase):
                 ],
             )
 
+    def test_edge_systemd_units_ordering_and_hardening(self) -> None:
+        for name in (
+            "update-bunny-ips.service",
+            "update-bunny-ips.timer",
+            "nginx-edge-firewall.service",
+        ):
+            path = NGINX_FILES / name
+            text = path.read_text(encoding="utf-8")
+            self.assertTrue(
+                text.endswith("\n") and not text.endswith("\n\n"),
+                msg=f"{name} must end with single trailing newline",
+            )
+            sections = parse_unit_sections(path)
+            for section, entries in sections.items():
+                keys = [k for k, _ in entries]
+                self.assertEqual(
+                    keys,
+                    sorted(keys),
+                    msg=f"{name} [{section}] keys are not sorted",
+                )
+
+        svc = parse_unit_sections(NGINX_FILES / "update-bunny-ips.service")
+        svc_map = dict(svc["Service"])
+        self.assertEqual(svc_map["CapabilityBoundingSet"], "CAP_NET_ADMIN")
+        self.assertEqual(svc_map["NoNewPrivileges"], "yes")
+        self.assertEqual(svc_map["ProtectSystem"], "strict")
+
+        fw = parse_unit_sections(NGINX_FILES / "nginx-edge-firewall.service")
+        fw_unit = dict(fw["Unit"])
+        fw_svc = dict(fw["Service"])
+        self.assertIn("nginx.service", fw_unit["Before"])
+        self.assertEqual(
+            fw_svc["ExecStart"],
+            "/usr/sbin/nft -f /etc/nftables.d/nginx-edge-filter.nft",
+        )
+        self.assertEqual(
+            fw_svc["ExecStop"],
+            "-/usr/sbin/nft delete table inet nginx_edge_filter",
+        )
+        self.assertEqual(fw_svc["CapabilityBoundingSet"], "CAP_NET_ADMIN")
+        self.assertEqual(fw_svc["NoNewPrivileges"], "yes")
+        self.assertEqual(fw_svc["ProtectSystem"], "strict")
+        self.assertTrue(os.access(SCRIPT_PATH, os.X_OK))
+
+
+class TestUpdateBunnyIpsCore(unittest.TestCase):
+    """Core config parsing, fetch diagnostics, and nftables updater tests."""
+
+    def test_config_parser_and_https_validation(self) -> None:
+        mod = load_update_bunny_ips_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            cfg_path = Path(tmp_str) / "edge.conf"
+            cfg_path.write_text(
+                "# comment\n"
+                "  \n"
+                "BUNNY_ENABLED=true\n"
+                'EXTRA_CIDRS="203.0.113.10, 2001:db8::/32"\n',
+                encoding="utf-8",
+            )
+            cfg = mod.load_config(cfg_path)
+            self.assertEqual(cfg["BUNNY_ENABLED"], "true")
+            self.assertEqual(cfg["EXTRA_CIDRS"], "203.0.113.10, 2001:db8::/32")
+
+            cfg_path.write_text("EVIL_KEY=1\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                mod.load_config(cfg_path)
+
+        with self.assertRaises(ValueError):
+            mod.fetch_json_list("http://insecure.example.com/list")
+
+        handler = mod._HttpsOnlyRedirectHandler()
+        with self.assertRaises(ValueError):
+            handler.redirect_request(
+                None, None, 302, "Found", {}, "http://downgrade.example.com/"
+            )
+
+    def test_render_nft_ruleset_omits_empty_elements(self) -> None:
+        mod = load_update_bunny_ips_module()
+        v4 = [ipaddress.IPv4Network("203.0.113.0/24")]
+        v6_only = [ipaddress.IPv6Network("2001:db8::/32")]
+
+        only_v4 = mod.render_nft_ruleset(v4, [])
+        self.assertIn("elements = { 203.0.113.0/24 }", only_v4)
+        self.assertEqual(only_v4.count("elements = {"), 1)
+        self.assertIn("tcp dport 443 drop", only_v4)
+        self.assertIn("policy accept;", only_v4)
+
+        only_v6 = mod.render_nft_ruleset([], v6_only)
+        self.assertIn("elements = { 2001:db8::/32 }", only_v6)
+        self.assertEqual(only_v6.count("elements = {"), 1)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "EXTRA_CIDRS.*FIREWALL_ALLOW_BUNNY.*NGINX_BUNNY_GEO",
+        ):
+            mod.render_nft_ruleset([], [])
+
+    def test_parse_bool_and_fetch_size_limit_diagnostics(self) -> None:
+        mod = load_update_bunny_ips_module()
+        with self.assertRaises(ValueError) as ctx:
+            mod.parse_bool("maybe", "BUNNY_ENABLED")
+        msg = str(ctx.exception)
+        for token in ("true", "1", "yes", "false", "0", "no"):
+            self.assertIn(token, msg)
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, size: int = -1) -> bytes:
+                return b"x" * size
+
+        class _FakeOpener:
+            def open(self, _req, timeout: int = 30):
+                return _FakeResp()
+
+        with mock.patch.object(
+            mod.urllib.request, "build_opener", return_value=_FakeOpener()
+        ):
+            with self.assertRaises(ValueError) as size_ctx:
+                mod.fetch_json_list("https://api.bunny.net/oversized")
+        size_msg = str(size_ctx.exception)
+        self.assertIn(str(mod.MAX_RESPONSE_BYTES), size_msg)
+        self.assertIn("2 MiB", size_msg)
+
     def test_main_updates_nginx_and_nft_and_collapses_cidrs(self) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
             realip = tmp / "bunny-realip.conf"
             nft = tmp / "edge.nft"
             cfg = tmp / "edge.conf"
-            cfg.write_text(
-                "BUNNY_ENABLED=true\n"
-                "FIREWALL_ENABLED=true\n"
-                "FIREWALL_ALLOW_BUNNY=true\n"
-                "EXTRA_CIDRS=203.0.113.10, 203.0.113.0/24\n"
-                "MIN_IPV4_COUNT=2\n"
-                "MIN_IPV6_COUNT=1\n"
-                f"NGINX_BUNNY_GEO={geo}\n"
-                f"NGINX_BUNNY_REALIP={realip}\n"
-                f"NFT_RULESET={nft}\n",
-                encoding="utf-8",
+            write_edge_config(
+                cfg,
+                geo=geo,
+                realip=realip,
+                nft=nft,
+                extra_cidrs="203.0.113.10, 203.0.113.0/24",
+                min_ipv4_count=2,
+                min_ipv6_count=1,
             )
 
             def _fake_fetch(url: str) -> list[str]:
@@ -265,7 +299,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
             )
 
     def test_sanity_floor_failure_leaves_existing_files_untouched(self) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
@@ -275,15 +309,14 @@ class TestUpdateBunnyIps(unittest.TestCase):
             realip.write_text("OLD REALIP\n", encoding="utf-8")
             nft.write_text("OLD NFT\n", encoding="utf-8")
             cfg = tmp / "edge.conf"
-            cfg.write_text(
-                "BUNNY_ENABLED=true\n"
-                "FIREWALL_ENABLED=true\n"
-                "MIN_IPV4_COUNT=50\n"
-                "MIN_IPV6_COUNT=10\n"
-                f"NGINX_BUNNY_GEO={geo}\n"
-                f"NGINX_BUNNY_REALIP={realip}\n"
-                f"NFT_RULESET={nft}\n",
-                encoding="utf-8",
+            write_edge_config(
+                cfg,
+                geo=geo,
+                realip=realip,
+                nft=nft,
+                firewall_allow_bunny=None,
+                min_ipv4_count=50,
+                min_ipv6_count=10,
             )
 
             def _few_ips(url: str) -> list[str]:
@@ -300,34 +333,8 @@ class TestUpdateBunnyIps(unittest.TestCase):
             )
             self.assertEqual(nft.read_text(encoding="utf-8"), "OLD NFT\n")
 
-    def test_nginx_test_failure_rolls_back_files(self) -> None:
-        mod = _load_module()
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            geo = tmp / "bunny-geo.conf"
-            realip = tmp / "bunny-realip.conf"
-            geo.write_text("GOOD GEO\n", encoding="utf-8")
-            realip.write_text("GOOD REALIP\n", encoding="utf-8")
-
-            def _fake_run(cmd, **_kwargs):
-                if cmd[:2] == ["systemctl", "is-active"]:
-                    return subprocess.CompletedProcess(cmd, 0, "", "")
-                if cmd[:2] == ["nginx", "-t"]:
-                    return subprocess.CompletedProcess(cmd, 1, "", "bad cfg")
-                raise AssertionError(f"unexpected cmd: {cmd}")
-
-            with mock.patch.object(mod.subprocess, "run", _fake_run):
-                with self.assertRaises(RuntimeError):
-                    mod.update_nginx_files(
-                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
-                    )
-            self.assertEqual(geo.read_text(encoding="utf-8"), "GOOD GEO\n")
-            self.assertEqual(
-                realip.read_text(encoding="utf-8"), "GOOD REALIP\n"
-            )
-
     def test_skip_fetch_rebuilds_nft_from_cached_geo(self) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
@@ -337,15 +344,14 @@ class TestUpdateBunnyIps(unittest.TestCase):
                 "# cached\n89.187.188.1/32 1;\n", encoding="utf-8"
             )
             cfg = tmp / "edge.conf"
-            cfg.write_text(
-                "BUNNY_ENABLED=true\n"
-                "FIREWALL_ENABLED=true\n"
-                "FIREWALL_ALLOW_BUNNY=true\n"
-                "EXTRA_CIDRS=198.51.100.7\n"
-                f"NGINX_BUNNY_GEO={geo}\n"
-                f"NGINX_BUNNY_REALIP={realip}\n"
-                f"NFT_RULESET={nft}\n",
-                encoding="utf-8",
+            write_edge_config(
+                cfg,
+                geo=geo,
+                realip=realip,
+                nft=nft,
+                extra_cidrs="198.51.100.7",
+                min_ipv4_count=None,
+                min_ipv6_count=None,
             )
             with (
                 mock.patch.object(
@@ -368,7 +374,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
     def test_update_nftables_idempotent_and_preserves_on_apply_fail(
         self,
     ) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             nft = Path(tmp_str) / "edge.nft"
             nft.write_text("OLD RULES\n", encoding="utf-8")
@@ -393,54 +399,40 @@ class TestUpdateBunnyIps(unittest.TestCase):
                     mod.update_nftables(nft, "NEW RULES\n")
             self.assertEqual(nft.read_text(encoding="utf-8"), "OLD RULES\n")
 
-    def test_edge_systemd_units_ordering_and_hardening(self) -> None:
-        for name in (
-            "update-bunny-ips.service",
-            "update-bunny-ips.timer",
-            "nginx-edge-firewall.service",
-        ):
-            path = NGINX_FILES / name
-            text = path.read_text(encoding="utf-8")
-            self.assertTrue(
-                text.endswith("\n") and not text.endswith("\n\n"),
-                msg=f"{name} must end with single trailing newline",
+
+class TestNginxRollbackRecovery(unittest.TestCase):
+    """NGINX config write, test, and reload rollback recovery tests."""
+
+    def test_nginx_test_failure_rolls_back_files(self) -> None:
+        mod = load_update_bunny_ips_module()
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            geo = tmp / "bunny-geo.conf"
+            realip = tmp / "bunny-realip.conf"
+            geo.write_text("GOOD GEO\n", encoding="utf-8")
+            realip.write_text("GOOD REALIP\n", encoding="utf-8")
+
+            def _fake_run(cmd, **_kwargs):
+                if cmd[:2] == ["systemctl", "is-active"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:2] == ["nginx", "-t"]:
+                    return subprocess.CompletedProcess(cmd, 1, "", "bad cfg")
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            with mock.patch.object(mod.subprocess, "run", _fake_run):
+                with self.assertRaises(RuntimeError):
+                    mod.update_nginx_files(
+                        geo, realip, "NEW GEO\n", "NEW REALIP\n"
+                    )
+            self.assertEqual(geo.read_text(encoding="utf-8"), "GOOD GEO\n")
+            self.assertEqual(
+                realip.read_text(encoding="utf-8"), "GOOD REALIP\n"
             )
-            sections = parse_unit_sections(path)
-            for section, entries in sections.items():
-                keys = [k for k, _ in entries]
-                self.assertEqual(
-                    keys,
-                    sorted(keys),
-                    msg=f"{name} [{section}] keys are not sorted",
-                )
-
-        svc = parse_unit_sections(NGINX_FILES / "update-bunny-ips.service")
-        svc_map = dict(svc["Service"])
-        self.assertEqual(svc_map["CapabilityBoundingSet"], "CAP_NET_ADMIN")
-        self.assertEqual(svc_map["NoNewPrivileges"], "yes")
-        self.assertEqual(svc_map["ProtectSystem"], "strict")
-
-        fw = parse_unit_sections(NGINX_FILES / "nginx-edge-firewall.service")
-        fw_unit = dict(fw["Unit"])
-        fw_svc = dict(fw["Service"])
-        self.assertIn("nginx.service", fw_unit["Before"])
-        self.assertEqual(
-            fw_svc["ExecStart"],
-            "/usr/sbin/nft -f /etc/nftables.d/nginx-edge-filter.nft",
-        )
-        self.assertEqual(
-            fw_svc["ExecStop"],
-            "-/usr/sbin/nft delete table inet nginx_edge_filter",
-        )
-        self.assertEqual(fw_svc["CapabilityBoundingSet"], "CAP_NET_ADMIN")
-        self.assertEqual(fw_svc["NoNewPrivileges"], "yes")
-        self.assertEqual(fw_svc["ProtectSystem"], "strict")
-        self.assertTrue(os.access(SCRIPT_PATH, os.X_OK))
 
     def test_update_nginx_files_rolls_back_on_second_write_oserror(
         self,
     ) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
@@ -479,7 +471,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
             self.assertFalse(realip.exists())
 
     def test_nginx_reload_failure_rolls_back_and_recovers(self) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
@@ -528,7 +520,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
             self.assertIn(["systemctl", "reload", "nginx.service"], calls)
 
     def test_nginx_reload_oserror_rolls_back_files(self) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
@@ -558,7 +550,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
     def test_nginx_reload_failure_unlinks_new_files_on_first_run(
         self,
     ) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
@@ -600,7 +592,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
     def test_nginx_reload_rollback_attempts_second_file_on_oserror(
         self,
     ) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
@@ -639,7 +631,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
             )
 
     def test_nginx_test_oserror_rolls_back_files(self) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
@@ -679,7 +671,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
             self.assertFalse(realip.exists())
 
     def test_nginx_is_active_oserror_rolls_back_files(self) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
@@ -719,7 +711,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
     def test_nginx_rollback_failure_logs_warning_and_reports_incomplete(
         self,
     ) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         for fail_stage in ("nginx_test", "reload", "nginx_test_oserror"):
             with self.subTest(fail_stage=fail_stage):
                 with tempfile.TemporaryDirectory() as tmp_str:
@@ -817,872 +809,14 @@ class TestUpdateBunnyIps(unittest.TestCase):
             self.assertNotIn("rollback incomplete", str(ctx.exception))
             self.assertEqual(stderr_buf.getvalue(), "")
 
-    def test_main_acquires_exclusive_flock_and_waits_on_contention(
-        self,
-    ) -> None:
-        mod = _load_module()
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            geo = tmp / "bunny-geo.conf"
-            realip = tmp / "bunny-realip.conf"
-            nft = tmp / "edge.nft"
-            lock_file = tmp / ".update-bunny-ips.lock"
-            cfg = tmp / "edge.conf"
-            cfg.write_text(
-                "BUNNY_ENABLED=false\n"
-                "FIREWALL_ENABLED=false\n"
-                f"NGINX_BUNNY_GEO={geo}\n"
-                f"NGINX_BUNNY_REALIP={realip}\n"
-                f"NFT_RULESET={nft}\n",
-                encoding="utf-8",
-            )
 
-            done = threading.Event()
-            errors: list[BaseException] = []
-            result: list[int] = []
-
-            def _worker() -> None:
-                try:
-                    result.append(mod.main(["--config", str(cfg)]))
-                except BaseException as exc:
-                    errors.append(exc)
-                finally:
-                    done.set()
-
-            with lock_file.open("a+", encoding="utf-8") as holder:
-                fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
-                worker = threading.Thread(target=_worker)
-                worker.start()
-                self.assertFalse(done.wait(timeout=0.2))
-                fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
-                worker.join(timeout=5.0)
-
-            self.assertFalse(worker.is_alive())
-            self.assertEqual(errors, [])
-            self.assertEqual(result, [0])
-
-            # Lock must be released after main() completes.
-            with lock_file.open("a+", encoding="utf-8") as check_handle:
-                fcntl.flock(
-                    check_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB
-                )
-                fcntl.flock(check_handle.fileno(), fcntl.LOCK_UN)
-
-    def test_main_acquires_lock_after_fetch_allowing_concurrent_skip_fetch(
-        self,
-    ) -> None:
-        mod = _load_module()
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            geo = tmp / "bunny-geo.conf"
-            realip = tmp / "bunny-realip.conf"
-            nft = tmp / "edge.nft"
-            lock_file = tmp / ".update-bunny-ips.lock"
-            cfg = tmp / "edge.conf"
-            geo.write_text(
-                "# Managed by update-bunny-ips.py.\n"
-                "89.187.188.0/24 1;\n"
-                "2a02:6ea0::/48 1;\n",
-                encoding="utf-8",
-            )
-            cfg.write_text(
-                "BUNNY_ENABLED=true\n"
-                "FIREWALL_ENABLED=true\n"
-                "FIREWALL_ALLOW_BUNNY=true\n"
-                "MIN_IPV4_COUNT=1\n"
-                "MIN_IPV6_COUNT=1\n"
-                f"NGINX_BUNNY_GEO={geo}\n"
-                f"NGINX_BUNNY_REALIP={realip}\n"
-                f"NFT_RULESET={nft}\n"
-                f"LOCK_FILE={lock_file}\n",
-                encoding="utf-8",
-            )
-
-            fetch_started = threading.Event()
-            release_fetch = threading.Event()
-            probe_succeeded: list[bool] = []
-            fetch_errors: list[BaseException] = []
-            fetch_result: list[int] = []
-            skip_errors: list[BaseException] = []
-            skip_result: list[int] = []
-            skip_done = threading.Event()
-            nginx_updates: list[Path] = []
-            nft_updates: list[Path] = []
-
-            def _mock_fetch(url: str) -> list[str]:
-                with lock_file.open("a+", encoding="utf-8") as probe_handle:
-                    fcntl.flock(
-                        probe_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB
-                    )
-                    probe_succeeded.append(True)
-                    fcntl.flock(probe_handle.fileno(), fcntl.LOCK_UN)
-                fetch_started.set()
-                release_fetch.wait(timeout=5.0)
-                if url == mod.DEFAULT_V6_URL:
-                    return ["2a02:6ea0::/48"]
-                return ["89.187.188.0/24"]
-
-            def _mock_update_nginx(
-                g_path: Path,
-                _r_path: Path,
-                _geo_txt: str,
-                _realip_txt: str,
-            ) -> bool:
-                nginx_updates.append(g_path)
-                return True
-
-            def _mock_update_nft(n_path: Path, _ruleset: str) -> bool:
-                nft_updates.append(n_path)
-                return True
-
-            def _fetch_worker() -> None:
-                try:
-                    fetch_result.append(mod.main(["--config", str(cfg)]))
-                except BaseException as exc:
-                    fetch_errors.append(exc)
-                finally:
-                    fetch_started.set()
-
-            def _skip_worker() -> None:
-                try:
-                    skip_result.append(
-                        mod.main(["--config", str(cfg), "--skip-fetch"])
-                    )
-                except BaseException as exc:
-                    skip_errors.append(exc)
-                finally:
-                    skip_done.set()
-
-            with (
-                mock.patch.object(mod, "fetch_json_list", _mock_fetch),
-                mock.patch.object(
-                    mod, "update_nginx_files", _mock_update_nginx
-                ),
-                mock.patch.object(mod, "update_nftables", _mock_update_nft),
-            ):
-                fetch_thread = threading.Thread(target=_fetch_worker)
-                fetch_thread.start()
-                self.assertTrue(fetch_started.wait(timeout=5.0))
-                try:
-                    skip_thread = threading.Thread(target=_skip_worker)
-                    skip_thread.start()
-                    self.assertTrue(skip_done.wait(timeout=2.0))
-                    skip_thread.join(timeout=5.0)
-                finally:
-                    release_fetch.set()
-                fetch_thread.join(timeout=5.0)
-
-            self.assertFalse(fetch_thread.is_alive())
-            self.assertEqual(fetch_errors, [])
-            self.assertEqual(fetch_result, [0])
-            self.assertEqual(skip_errors, [])
-            self.assertEqual(skip_result, [0])
-            self.assertEqual(probe_succeeded, [True, True])
-            self.assertEqual(nginx_updates, [geo])
-            self.assertEqual(nft_updates, [nft, nft])
-
-    def test_main_reloads_updated_extra_cidrs_after_fetch(self) -> None:
-        mod = _load_module()
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            geo = tmp / "bunny-geo.conf"
-            realip = tmp / "bunny-realip.conf"
-            nft = tmp / "edge.nft"
-            cfg = tmp / "edge.conf"
-            geo.write_text(
-                "# Managed by update-bunny-ips.py.\n"
-                "89.187.188.0/24 1;\n"
-                "2a02:6ea0::/48 1;\n",
-                encoding="utf-8",
-            )
-
-            def _write_cfg(extra_cidr: str) -> None:
-                cfg.write_text(
-                    "BUNNY_ENABLED=true\n"
-                    "FIREWALL_ENABLED=true\n"
-                    "FIREWALL_ALLOW_BUNNY=true\n"
-                    f"EXTRA_CIDRS={extra_cidr}\n"
-                    "MIN_IPV4_COUNT=1\n"
-                    "MIN_IPV6_COUNT=1\n"
-                    f"NGINX_BUNNY_GEO={geo}\n"
-                    f"NGINX_BUNNY_REALIP={realip}\n"
-                    f"NFT_RULESET={nft}\n",
-                    encoding="utf-8",
-                )
-
-            _write_cfg("198.51.100.1")
-
-            fetch_started = threading.Event()
-            release_fetch = threading.Event()
-            errors: list[BaseException] = []
-            results: list[int] = []
-
-            def _mock_fetch(url: str) -> list[str]:
-                fetch_started.set()
-                release_fetch.wait(timeout=5.0)
-                if url == mod.DEFAULT_V6_URL:
-                    return ["2a02:6ea0::/48"]
-                return ["89.187.188.0/24"]
-
-            def _worker() -> None:
-                try:
-                    results.append(mod.main(["--config", str(cfg)]))
-                except BaseException as exc:
-                    errors.append(exc)
-                finally:
-                    fetch_started.set()
-
-            with (
-                mock.patch.object(mod, "fetch_json_list", _mock_fetch),
-                mock.patch.object(
-                    mod.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess([], 0, "", ""),
-                ),
-            ):
-                worker = threading.Thread(target=_worker)
-                worker.start()
-                self.assertTrue(fetch_started.wait(timeout=5.0))
-                try:
-                    _write_cfg("203.0.113.9")
-                    skip_rc = mod.main(
-                        ["--config", str(cfg), "--skip-fetch"]
-                    )
-                    self.assertEqual(skip_rc, 0)
-                finally:
-                    release_fetch.set()
-                worker.join(timeout=5.0)
-
-            self.assertFalse(worker.is_alive())
-            self.assertEqual(errors, [])
-            self.assertEqual(results, [0])
-            nft_txt = nft.read_text(encoding="utf-8")
-            self.assertIn("203.0.113.9/32", nft_txt)
-            self.assertNotIn("198.51.100.1/32", nft_txt)
-            self.assertIn("89.187.188.0/24", nft_txt)
-            self.assertIn("2a02:6ea0::/48", nft_txt)
-
-    def test_main_reloads_firewall_disabled_after_fetch(self) -> None:
-        mod = _load_module()
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            geo = tmp / "bunny-geo.conf"
-            realip = tmp / "bunny-realip.conf"
-            nft = tmp / "edge.nft"
-            cfg = tmp / "edge.conf"
-            nft.write_text("OLD NFT\n", encoding="utf-8")
-
-            def _write_cfg(fw_enabled: str) -> None:
-                cfg.write_text(
-                    "BUNNY_ENABLED=true\n"
-                    f"FIREWALL_ENABLED={fw_enabled}\n"
-                    "FIREWALL_ALLOW_BUNNY=true\n"
-                    "MIN_IPV4_COUNT=1\n"
-                    "MIN_IPV6_COUNT=1\n"
-                    f"NGINX_BUNNY_GEO={geo}\n"
-                    f"NGINX_BUNNY_REALIP={realip}\n"
-                    f"NFT_RULESET={nft}\n",
-                    encoding="utf-8",
-                )
-
-            _write_cfg("true")
-
-            fetch_started = threading.Event()
-            release_fetch = threading.Event()
-            errors: list[BaseException] = []
-            results: list[int] = []
-
-            def _mock_fetch(url: str) -> list[str]:
-                fetch_started.set()
-                release_fetch.wait(timeout=5.0)
-                if url == mod.DEFAULT_V6_URL:
-                    return ["2a02:6ea0::/48"]
-                return ["89.187.188.0/24"]
-
-            def _worker() -> None:
-                try:
-                    results.append(mod.main(["--config", str(cfg)]))
-                except BaseException as exc:
-                    errors.append(exc)
-                finally:
-                    fetch_started.set()
-
-            with (
-                mock.patch.object(mod, "fetch_json_list", _mock_fetch),
-                mock.patch.object(
-                    mod,
-                    "update_nftables",
-                    side_effect=AssertionError(
-                        "must not update nft when firewall disabled"
-                    ),
-                ),
-                mock.patch.object(
-                    mod.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess([], 0, "", ""),
-                ),
-            ):
-                worker = threading.Thread(target=_worker)
-                worker.start()
-                self.assertTrue(fetch_started.wait(timeout=5.0))
-                try:
-                    _write_cfg("false")
-                    nft.unlink()
-                finally:
-                    release_fetch.set()
-                worker.join(timeout=5.0)
-
-            self.assertFalse(worker.is_alive())
-            self.assertEqual(errors, [])
-            self.assertEqual(results, [0])
-            self.assertFalse(nft.exists())
-            self.assertIn("89.187.188.0/24 1;", geo.read_text(encoding="utf-8"))
-            self.assertIn(
-                "set_real_ip_from 89.187.188.0/24;",
-                realip.read_text(encoding="utf-8"),
-            )
-
-    def test_main_reloads_bunny_disabled_after_fetch(self) -> None:
-        mod = _load_module()
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            geo = tmp / "bunny-geo.conf"
-            realip = tmp / "bunny-realip.conf"
-            nft = tmp / "edge.nft"
-            cfg = tmp / "edge.conf"
-            geo.write_text(
-                "# cached\n89.187.189.0/24 1;\n", encoding="utf-8"
-            )
-            realip.write_text("OLD REALIP\n", encoding="utf-8")
-
-            def _write_cfg(bunny_enabled: str, extra_cidr: str) -> None:
-                cfg.write_text(
-                    f"BUNNY_ENABLED={bunny_enabled}\n"
-                    "FIREWALL_ENABLED=true\n"
-                    "FIREWALL_ALLOW_BUNNY=true\n"
-                    f"EXTRA_CIDRS={extra_cidr}\n"
-                    "MIN_IPV4_COUNT=1\n"
-                    "MIN_IPV6_COUNT=1\n"
-                    f"NGINX_BUNNY_GEO={geo}\n"
-                    f"NGINX_BUNNY_REALIP={realip}\n"
-                    f"NFT_RULESET={nft}\n",
-                    encoding="utf-8",
-                )
-
-            _write_cfg("true", "198.51.100.1")
-
-            fetch_started = threading.Event()
-            release_fetch = threading.Event()
-            errors: list[BaseException] = []
-            results: list[int] = []
-
-            def _mock_fetch(url: str) -> list[str]:
-                fetch_started.set()
-                release_fetch.wait(timeout=5.0)
-                if url == mod.DEFAULT_V6_URL:
-                    return ["2a02:6ea0::/48"]
-                return ["89.187.188.0/24"]
-
-            def _worker() -> None:
-                try:
-                    results.append(mod.main(["--config", str(cfg)]))
-                except BaseException as exc:
-                    errors.append(exc)
-                finally:
-                    fetch_started.set()
-
-            with (
-                mock.patch.object(mod, "fetch_json_list", _mock_fetch),
-                mock.patch.object(
-                    mod,
-                    "update_nginx_files",
-                    side_effect=AssertionError(
-                        "must not update nginx when BUNNY_ENABLED=false"
-                    ),
-                ),
-                mock.patch.object(
-                    mod.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess([], 0, "", ""),
-                ),
-            ):
-                worker = threading.Thread(target=_worker)
-                worker.start()
-                self.assertTrue(fetch_started.wait(timeout=5.0))
-                try:
-                    _write_cfg("false", "203.0.113.7")
-                finally:
-                    release_fetch.set()
-                worker.join(timeout=5.0)
-
-            self.assertFalse(worker.is_alive())
-            self.assertEqual(errors, [])
-            self.assertEqual(results, [0])
-            self.assertEqual(
-                geo.read_text(encoding="utf-8"),
-                "# cached\n89.187.189.0/24 1;\n",
-            )
-            self.assertEqual(realip.read_text(encoding="utf-8"), "OLD REALIP\n")
-            nft_txt = nft.read_text(encoding="utf-8")
-            self.assertIn("203.0.113.7/32", nft_txt)
-            self.assertIn("89.187.189.0/24", nft_txt)
-            self.assertNotIn("89.187.188.0/24", nft_txt)
-            self.assertNotIn("198.51.100.1/32", nft_txt)
-
-    def test_main_reloads_firewall_allow_bunny_toggled_after_fetch(
-        self,
-    ) -> None:
-        mod = _load_module()
-        for initial, updated, expect_bunny in (
-            ("true", "false", False),
-            ("false", "true", True),
-        ):
-            with self.subTest(initial=initial, updated=updated):
-                with tempfile.TemporaryDirectory() as tmp_str:
-                    tmp = Path(tmp_str)
-                    geo = tmp / "bunny-geo.conf"
-                    realip = tmp / "bunny-realip.conf"
-                    nft = tmp / "edge.nft"
-                    cfg = tmp / "edge.conf"
-
-                    def _write_cfg(allow_bunny: str) -> None:
-                        cfg.write_text(
-                            "BUNNY_ENABLED=true\n"
-                            "FIREWALL_ENABLED=true\n"
-                            f"FIREWALL_ALLOW_BUNNY={allow_bunny}\n"
-                            "EXTRA_CIDRS=198.51.100.5\n"
-                            "MIN_IPV4_COUNT=1\n"
-                            "MIN_IPV6_COUNT=1\n"
-                            f"NGINX_BUNNY_GEO={geo}\n"
-                            f"NGINX_BUNNY_REALIP={realip}\n"
-                            f"NFT_RULESET={nft}\n",
-                            encoding="utf-8",
-                        )
-
-                    _write_cfg(initial)
-
-                    fetch_started = threading.Event()
-                    release_fetch = threading.Event()
-                    errors: list[BaseException] = []
-                    results: list[int] = []
-
-                    def _mock_fetch(url: str) -> list[str]:
-                        fetch_started.set()
-                        release_fetch.wait(timeout=5.0)
-                        if url == mod.DEFAULT_V6_URL:
-                            return ["2a02:6ea0::/48"]
-                        return ["89.187.188.0/24"]
-
-                    def _worker() -> None:
-                        try:
-                            results.append(mod.main(["--config", str(cfg)]))
-                        except BaseException as exc:
-                            errors.append(exc)
-                        finally:
-                            fetch_started.set()
-
-                    with (
-                        mock.patch.object(mod, "fetch_json_list", _mock_fetch),
-                        mock.patch.object(
-                            mod.subprocess,
-                            "run",
-                            return_value=subprocess.CompletedProcess(
-                                [], 0, "", ""
-                            ),
-                        ),
-                    ):
-                        worker = threading.Thread(target=_worker)
-                        worker.start()
-                        self.assertTrue(fetch_started.wait(timeout=5.0))
-                        try:
-                            _write_cfg(updated)
-                        finally:
-                            release_fetch.set()
-                        worker.join(timeout=5.0)
-
-                    self.assertFalse(worker.is_alive())
-                    self.assertEqual(errors, [])
-                    self.assertEqual(results, [0])
-                    nft_txt = nft.read_text(encoding="utf-8")
-                    self.assertIn("198.51.100.5/32", nft_txt)
-                    if expect_bunny:
-                        self.assertIn("89.187.188.0/24", nft_txt)
-                        self.assertIn("2a02:6ea0::/48", nft_txt)
-                    else:
-                        self.assertNotIn("89.187.188.0/24", nft_txt)
-                        self.assertNotIn("2a02:6ea0::/48", nft_txt)
-
-    def test_main_reloads_changed_output_and_lock_paths_after_fetch(
-        self,
-    ) -> None:
-        mod = _load_module()
-        for explicit_lock in (False, True):
-            with self.subTest(explicit_lock=explicit_lock):
-                with tempfile.TemporaryDirectory() as tmp_str:
-                    tmp = Path(tmp_str)
-                    old_dir = tmp / "old"
-                    new_dir = tmp / "new"
-                    old_dir.mkdir()
-                    new_dir.mkdir()
-                    old_geo = old_dir / "bunny-geo.conf"
-                    old_realip = old_dir / "bunny-realip.conf"
-                    old_nft = old_dir / "edge.nft"
-                    new_geo = new_dir / "bunny-geo.conf"
-                    new_realip = new_dir / "bunny-realip.conf"
-                    new_nft = new_dir / "edge.nft"
-                    old_lock = (
-                        tmp / "old.lock"
-                        if explicit_lock
-                        else old_dir / ".update-bunny-ips.lock"
-                    )
-                    new_lock = (
-                        tmp / "new.lock"
-                        if explicit_lock
-                        else new_dir / ".update-bunny-ips.lock"
-                    )
-                    cfg = tmp / "edge.conf"
-
-                    def _write_cfg(
-                        g: Path,
-                        r: Path,
-                        n: Path,
-                        lock_p: Path | None,
-                    ) -> None:
-                        lines = [
-                            "BUNNY_ENABLED=true",
-                            "FIREWALL_ENABLED=true",
-                            "FIREWALL_ALLOW_BUNNY=true",
-                            "MIN_IPV4_COUNT=1",
-                            "MIN_IPV6_COUNT=1",
-                            f"NGINX_BUNNY_GEO={g}",
-                            f"NGINX_BUNNY_REALIP={r}",
-                            f"NFT_RULESET={n}",
-                        ]
-                        if lock_p is not None:
-                            lines.append(f"LOCK_FILE={lock_p}")
-                        cfg.write_text(
-                            "\n".join(lines) + "\n", encoding="utf-8"
-                        )
-
-                    _write_cfg(
-                        old_geo,
-                        old_realip,
-                        old_nft,
-                        old_lock if explicit_lock else None,
-                    )
-
-                    fetch_started = threading.Event()
-                    release_fetch = threading.Event()
-                    worker_done = threading.Event()
-                    errors: list[BaseException] = []
-                    results: list[int] = []
-
-                    def _mock_fetch(url: str) -> list[str]:
-                        fetch_started.set()
-                        release_fetch.wait(timeout=5.0)
-                        if url == mod.DEFAULT_V6_URL:
-                            return ["2a02:6ea0::/48"]
-                        return ["89.187.188.0/24"]
-
-                    def _worker() -> None:
-                        try:
-                            results.append(mod.main(["--config", str(cfg)]))
-                        except BaseException as exc:
-                            errors.append(exc)
-                        finally:
-                            fetch_started.set()
-                            worker_done.set()
-
-                    with (
-                        mock.patch.object(mod, "fetch_json_list", _mock_fetch),
-                        mock.patch.object(
-                            mod.subprocess,
-                            "run",
-                            return_value=subprocess.CompletedProcess(
-                                [], 0, "", ""
-                            ),
-                        ),
-                    ):
-                        with new_lock.open("a+", encoding="utf-8") as holder:
-                            fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
-                            worker = threading.Thread(target=_worker)
-                            worker.start()
-                            self.assertTrue(fetch_started.wait(timeout=5.0))
-                            try:
-                                _write_cfg(
-                                    new_geo,
-                                    new_realip,
-                                    new_nft,
-                                    new_lock if explicit_lock else None,
-                                )
-                            finally:
-                                release_fetch.set()
-                            # Worker must release old lock and wait on new lock.
-                            self.assertFalse(worker_done.wait(timeout=0.2))
-                            with old_lock.open("a+", encoding="utf-8") as probe:
-                                fcntl.flock(
-                                    probe.fileno(),
-                                    fcntl.LOCK_EX | fcntl.LOCK_NB,
-                                )
-                                fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
-                            fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
-                            worker.join(timeout=5.0)
-
-                    self.assertFalse(worker.is_alive())
-                    self.assertEqual(errors, [])
-                    self.assertEqual(results, [0])
-                    self.assertFalse(old_geo.exists())
-                    self.assertFalse(old_realip.exists())
-                    self.assertFalse(old_nft.exists())
-                    self.assertTrue(new_geo.is_file())
-                    self.assertTrue(new_realip.is_file())
-                    self.assertTrue(new_nft.is_file())
-                    self.assertIn(
-                        "89.187.188.0/24", new_nft.read_text(encoding="utf-8")
-                    )
-
-    def test_main_handles_deleted_config_during_fetch_vs_before_fetch(
-        self,
-    ) -> None:
-        mod = _load_module()
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            missing_cfg = tmp / "missing.conf"
-            with self.assertRaises(FileNotFoundError):
-                mod.main(["--config", str(missing_cfg)])
-
-            geo = tmp / "bunny-geo.conf"
-            realip = tmp / "bunny-realip.conf"
-            nft = tmp / "edge.nft"
-            cfg = tmp / "edge.conf"
-            cfg.write_text(
-                "BUNNY_ENABLED=true\n"
-                "FIREWALL_ENABLED=true\n"
-                "FIREWALL_ALLOW_BUNNY=true\n"
-                "MIN_IPV4_COUNT=1\n"
-                "MIN_IPV6_COUNT=1\n"
-                f"NGINX_BUNNY_GEO={geo}\n"
-                f"NGINX_BUNNY_REALIP={realip}\n"
-                f"NFT_RULESET={nft}\n",
-                encoding="utf-8",
-            )
-
-            fetch_started = threading.Event()
-            release_fetch = threading.Event()
-            errors: list[BaseException] = []
-            results: list[int] = []
-            stderr_buf = io.StringIO()
-
-            def _mock_fetch(url: str) -> list[str]:
-                fetch_started.set()
-                release_fetch.wait(timeout=5.0)
-                if url == mod.DEFAULT_V6_URL:
-                    return ["2a02:6ea0::/48"]
-                return ["89.187.188.0/24"]
-
-            def _worker() -> None:
-                try:
-                    with contextlib.redirect_stderr(stderr_buf):
-                        results.append(mod.main(["--config", str(cfg)]))
-                except BaseException as exc:
-                    errors.append(exc)
-                finally:
-                    fetch_started.set()
-
-            with (
-                mock.patch.object(mod, "fetch_json_list", _mock_fetch),
-                mock.patch.object(
-                    mod,
-                    "update_nginx_files",
-                    side_effect=AssertionError("must not write nginx"),
-                ),
-                mock.patch.object(
-                    mod,
-                    "update_nftables",
-                    side_effect=AssertionError("must not write nft"),
-                ),
-            ):
-                worker = threading.Thread(target=_worker)
-                worker.start()
-                self.assertTrue(fetch_started.wait(timeout=5.0))
-                try:
-                    cfg.unlink()
-                finally:
-                    release_fetch.set()
-                worker.join(timeout=5.0)
-
-            self.assertFalse(worker.is_alive())
-            self.assertEqual(errors, [])
-            self.assertEqual(results, [0])
-            self.assertIn("WARNING", stderr_buf.getvalue())
-            self.assertIn(str(cfg), stderr_buf.getvalue())
-            self.assertFalse(geo.exists())
-            self.assertFalse(realip.exists())
-            self.assertFalse(nft.exists())
-
-    def test_main_rechecks_sanity_floor_under_lock_after_fetch(self) -> None:
-        mod = _load_module()
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            geo = tmp / "bunny-geo.conf"
-            realip = tmp / "bunny-realip.conf"
-            nft = tmp / "edge.nft"
-            cfg = tmp / "edge.conf"
-            geo.write_text("OLD GEO\n", encoding="utf-8")
-            realip.write_text("OLD REALIP\n", encoding="utf-8")
-            nft.write_text("OLD NFT\n", encoding="utf-8")
-
-            def _write_cfg(min_v4: int) -> None:
-                cfg.write_text(
-                    "BUNNY_ENABLED=true\n"
-                    "FIREWALL_ENABLED=true\n"
-                    "FIREWALL_ALLOW_BUNNY=true\n"
-                    f"MIN_IPV4_COUNT={min_v4}\n"
-                    "MIN_IPV6_COUNT=1\n"
-                    f"NGINX_BUNNY_GEO={geo}\n"
-                    f"NGINX_BUNNY_REALIP={realip}\n"
-                    f"NFT_RULESET={nft}\n",
-                    encoding="utf-8",
-                )
-
-            _write_cfg(1)
-
-            fetch_started = threading.Event()
-            release_fetch = threading.Event()
-            errors: list[BaseException] = []
-
-            def _mock_fetch(url: str) -> list[str]:
-                fetch_started.set()
-                release_fetch.wait(timeout=5.0)
-                if url == mod.DEFAULT_V6_URL:
-                    return ["2a02:6ea0::/48"]
-                return ["89.187.188.0/24"]
-
-            def _worker() -> None:
-                try:
-                    mod.main(["--config", str(cfg)])
-                except BaseException as exc:
-                    errors.append(exc)
-                finally:
-                    fetch_started.set()
-
-            with (
-                mock.patch.object(mod, "fetch_json_list", _mock_fetch),
-                mock.patch.object(
-                    mod,
-                    "update_nginx_files",
-                    side_effect=AssertionError("must fail closed"),
-                ),
-                mock.patch.object(
-                    mod,
-                    "update_nftables",
-                    side_effect=AssertionError("must fail closed"),
-                ),
-            ):
-                worker = threading.Thread(target=_worker)
-                worker.start()
-                self.assertTrue(fetch_started.wait(timeout=5.0))
-                try:
-                    _write_cfg(5)
-                finally:
-                    release_fetch.set()
-                worker.join(timeout=5.0)
-
-            self.assertFalse(worker.is_alive())
-            self.assertEqual(len(errors), 1)
-            self.assertIsInstance(errors[0], RuntimeError)
-            self.assertIn("sanity floor", str(errors[0]))
-            self.assertEqual(geo.read_text(encoding="utf-8"), "OLD GEO\n")
-            self.assertEqual(realip.read_text(encoding="utf-8"), "OLD REALIP\n")
-            self.assertEqual(nft.read_text(encoding="utf-8"), "OLD NFT\n")
-
-    def test_main_unfetched_run_with_bunny_flipped_true_uses_cached_geo(
-        self,
-    ) -> None:
-        mod = _load_module()
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            geo = tmp / "bunny-geo.conf"
-            realip = tmp / "bunny-realip.conf"
-            nft = tmp / "edge.nft"
-            lock_file = tmp / ".update-bunny-ips.lock"
-            cfg = tmp / "edge.conf"
-            geo.write_text(
-                "# cached\n89.187.188.0/24 1;\n2a02:6ea0::/48 1;\n",
-                encoding="utf-8",
-            )
-            realip.write_text("CACHED REALIP\n", encoding="utf-8")
-
-            def _write_cfg(bunny_enabled: str, extra_cidr: str) -> None:
-                cfg.write_text(
-                    f"BUNNY_ENABLED={bunny_enabled}\n"
-                    "FIREWALL_ENABLED=true\n"
-                    "FIREWALL_ALLOW_BUNNY=true\n"
-                    f"EXTRA_CIDRS={extra_cidr}\n"
-                    f"NGINX_BUNNY_GEO={geo}\n"
-                    f"NGINX_BUNNY_REALIP={realip}\n"
-                    f"NFT_RULESET={nft}\n",
-                    encoding="utf-8",
-                )
-
-            _write_cfg("false", "198.51.100.1")
-
-            done = threading.Event()
-            errors: list[BaseException] = []
-            results: list[int] = []
-
-            def _worker() -> None:
-                try:
-                    results.append(mod.main(["--config", str(cfg)]))
-                except BaseException as exc:
-                    errors.append(exc)
-                finally:
-                    done.set()
-
-            with (
-                mock.patch.object(
-                    mod,
-                    "fetch_json_list",
-                    side_effect=AssertionError("must not fetch"),
-                ),
-                mock.patch.object(
-                    mod,
-                    "update_nginx_files",
-                    side_effect=AssertionError(
-                        "must not overwrite nginx on unfetched run"
-                    ),
-                ),
-                mock.patch.object(
-                    mod.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess([], 0, "", ""),
-                ),
-            ):
-                with lock_file.open("a+", encoding="utf-8") as holder:
-                    fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
-                    worker = threading.Thread(target=_worker)
-                    worker.start()
-                    self.assertFalse(done.wait(timeout=0.2))
-                    _write_cfg("true", "203.0.113.4")
-                    fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
-                    worker.join(timeout=5.0)
-
-            self.assertFalse(worker.is_alive())
-            self.assertEqual(errors, [])
-            self.assertEqual(results, [0])
-            self.assertEqual(
-                realip.read_text(encoding="utf-8"), "CACHED REALIP\n"
-            )
-            nft_txt = nft.read_text(encoding="utf-8")
-            self.assertIn("203.0.113.4/32", nft_txt)
-            self.assertNotIn("198.51.100.1/32", nft_txt)
-            self.assertIn("89.187.188.0/24", nft_txt)
-            self.assertIn("2a02:6ea0::/48", nft_txt)
+class TestCidrValidationAndCacheRoundtrips(unittest.TestCase):
+    """CIDR validation, poisoned feed fail-closed, and cache roundtrip tests."""
 
     def test_parse_bunny_networks_rejects_invalid_and_non_public_cidrs(
         self,
     ) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         v4_bad = [
             "0.0.0.0/0",
             "0.0.0.0/32",
@@ -1757,7 +891,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
     def test_poisoned_remote_feed_fails_closed_without_modifying_files(
         self,
     ) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         bad_cases = [
             (4, "0.0.0.0/0"),
             (4, "1.0.0.0/8"),
@@ -1786,16 +920,13 @@ class TestUpdateBunnyIps(unittest.TestCase):
                     realip.write_text("OLD REALIP\n", encoding="utf-8")
                     nft.write_text("OLD NFT\n", encoding="utf-8")
                     cfg = tmp / "edge.conf"
-                    cfg.write_text(
-                        "BUNNY_ENABLED=true\n"
-                        "FIREWALL_ENABLED=true\n"
-                        "FIREWALL_ALLOW_BUNNY=true\n"
-                        "MIN_IPV4_COUNT=2\n"
-                        "MIN_IPV6_COUNT=2\n"
-                        f"NGINX_BUNNY_GEO={geo}\n"
-                        f"NGINX_BUNNY_REALIP={realip}\n"
-                        f"NFT_RULESET={nft}\n",
-                        encoding="utf-8",
+                    write_edge_config(
+                        cfg,
+                        geo=geo,
+                        realip=realip,
+                        nft=nft,
+                        min_ipv4_count=2,
+                        min_ipv6_count=2,
                     )
 
                     def _poisoned_fetch(
@@ -1844,7 +975,7 @@ class TestUpdateBunnyIps(unittest.TestCase):
     def test_skip_fetch_rejects_invalid_cached_geo_and_preserves_nft(
         self,
     ) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         bad_cached_entries = [
             "0.0.0.0/0",
             "1.2.3.4/24",
@@ -1871,14 +1002,13 @@ class TestUpdateBunnyIps(unittest.TestCase):
                     )
                     nft.write_text("OLD NFT\n", encoding="utf-8")
                     cfg = tmp / "edge.conf"
-                    cfg.write_text(
-                        "BUNNY_ENABLED=true\n"
-                        "FIREWALL_ENABLED=true\n"
-                        "FIREWALL_ALLOW_BUNNY=true\n"
-                        f"NGINX_BUNNY_GEO={geo}\n"
-                        f"NGINX_BUNNY_REALIP={realip}\n"
-                        f"NFT_RULESET={nft}\n",
-                        encoding="utf-8",
+                    write_edge_config(
+                        cfg,
+                        geo=geo,
+                        realip=realip,
+                        nft=nft,
+                        min_ipv4_count=None,
+                        min_ipv6_count=None,
                     )
                     with (
                         mock.patch.object(
@@ -1904,29 +1034,20 @@ class TestUpdateBunnyIps(unittest.TestCase):
     def test_fetch_cache_skip_fetch_roundtrip_with_collapsed_cidrs(
         self,
     ) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
             realip = tmp / "bunny-realip.conf"
             nft = tmp / "edge.nft"
             cfg = tmp / "edge.conf"
-
-            def _write_cfg(extra_cidr: str) -> None:
-                cfg.write_text(
-                    "BUNNY_ENABLED=true\n"
-                    "FIREWALL_ENABLED=true\n"
-                    "FIREWALL_ALLOW_BUNNY=true\n"
-                    f"EXTRA_CIDRS={extra_cidr}\n"
-                    "MIN_IPV4_COUNT=1\n"
-                    "MIN_IPV6_COUNT=1\n"
-                    f"NGINX_BUNNY_GEO={geo}\n"
-                    f"NGINX_BUNNY_REALIP={realip}\n"
-                    f"NFT_RULESET={nft}\n",
-                    encoding="utf-8",
-                )
-
-            _write_cfg("198.51.100.7")
+            write_edge_config(
+                cfg,
+                geo=geo,
+                realip=realip,
+                nft=nft,
+                extra_cidrs="198.51.100.7",
+            )
 
             def _adjacent_fetch(url: str) -> list[str]:
                 if "IPv6" in url:
@@ -1952,7 +1073,13 @@ class TestUpdateBunnyIps(unittest.TestCase):
             self.assertIn("2a02:6ea0::/47", nft_txt)
             self.assertIn("198.51.100.7/32", nft_txt)
 
-            _write_cfg("198.51.100.8")
+            write_edge_config(
+                cfg,
+                geo=geo,
+                realip=realip,
+                nft=nft,
+                extra_cidrs="198.51.100.8",
+            )
             with (
                 mock.patch.object(
                     mod,
@@ -1975,24 +1102,19 @@ class TestUpdateBunnyIps(unittest.TestCase):
             self.assertNotIn("198.51.100.7/32", rebuilt_nft)
 
     def test_extra_cidrs_allows_private_and_lan_cidrs(self) -> None:
-        mod = _load_module()
+        mod = load_update_bunny_ips_module()
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             geo = tmp / "bunny-geo.conf"
             realip = tmp / "bunny-realip.conf"
             nft = tmp / "edge.nft"
             cfg = tmp / "edge.conf"
-            cfg.write_text(
-                "BUNNY_ENABLED=true\n"
-                "FIREWALL_ENABLED=true\n"
-                "FIREWALL_ALLOW_BUNNY=true\n"
-                "EXTRA_CIDRS=10.0.0.0/8, 192.168.1.10, fd00::/48\n"
-                "MIN_IPV4_COUNT=1\n"
-                "MIN_IPV6_COUNT=1\n"
-                f"NGINX_BUNNY_GEO={geo}\n"
-                f"NGINX_BUNNY_REALIP={realip}\n"
-                f"NFT_RULESET={nft}\n",
-                encoding="utf-8",
+            write_edge_config(
+                cfg,
+                geo=geo,
+                realip=realip,
+                nft=nft,
+                extra_cidrs="10.0.0.0/8, 192.168.1.10, fd00::/48",
             )
 
             def _public_fetch(url: str) -> list[str]:
