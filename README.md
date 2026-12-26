@@ -339,9 +339,9 @@ Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
   `nginx_subpath` (optional end-to-end subpath like `"/vault"`, no trailing
   slash; drops non-matching HTTPS requests with `444`, enables `no_log` on vhost
   template tasks, and requires `nginx_upstream` to have no path or trailing
-  slash), `nginx_location_path` (optional prefix like `"/v1/"` starting and
-  ending with `/`; returns `404` on `/`; mutually exclusive with
-  `nginx_subpath`),
+  slash and not be a Unix socket (`http://unix:...`)), `nginx_location_path`
+  (optional prefix like `"/v1/"` starting and ending with `/`; returns `404` on
+  `/`; mutually exclusive with `nginx_subpath`),
   `nginx_bunny_cdn_enabled` (auto-syncs Bunny CDN IPv4/IPv6 edge lists every
   6 hours), `nginx_firewall_enabled` (manages `table inet nginx_edge_filter`
   restricting TCP/443 before TLS), `nginx_firewall_allow_bunny` (default
