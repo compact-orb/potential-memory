@@ -460,6 +460,7 @@ class TestPortageOverlays(unittest.TestCase):
             "games-util/chiaki-ng::guru\n"
             "games-util/umu-launcher::guru\n"
             "media-gfx/vkbasalt-cli::guru\n"
+            "net-vpn/amneziawg-tools::guru\n"
             "\n"
             "# ::steam-overlay\n"
             "games-util/steam-launcher::steam-overlay\n"
