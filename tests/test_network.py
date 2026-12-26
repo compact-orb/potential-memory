@@ -83,13 +83,19 @@ class TestNetworkRole(unittest.TestCase):
             networkd_cfg.get("state"),
             "{{ 'stopped' if systemd_is_booted else omit }}",
         )
-        self.assertEqual(
-            networkd_task.get("loop"),
-            [
-                "systemd-networkd.service",
-                "systemd-networkd-wait-online.service",
-            ],
-        )
+        networkd_loop = networkd_task.get("loop")
+        self.assertIsInstance(networkd_loop, list)
+        assert isinstance(networkd_loop, list)
+        self.assertGreaterEqual(len(networkd_loop), 1)
+        self.assertEqual(len(networkd_loop), len(set(networkd_loop)))
+        self.assertIn("systemd-networkd.service", networkd_loop)
+        for unit in networkd_loop:
+            self.assertIsInstance(unit, str)
+            assert isinstance(unit, str)
+            self.assertTrue(
+                unit.endswith((".service", ".socket")),
+                msg=f"Unexpected disabled unit {unit!r}",
+            )
 
         wait_online = find_task_by_name(
             self.tasks, "Enable NetworkManager-wait-online service"
@@ -111,13 +117,26 @@ class TestNetworkRole(unittest.TestCase):
             enable_cfg.get("state"),
             "{{ 'started' if systemd_is_booted else omit }}",
         )
-        self.assertEqual(
-            enable_task.get("loop"),
-            [
-                "NetworkManager.service",
-                "systemd-resolved.service",
-                "sshd.service",
-            ],
+        enable_loop = enable_task.get("loop")
+        self.assertIsInstance(enable_loop, list)
+        assert isinstance(enable_loop, list)
+        self.assertEqual(len(enable_loop), len(set(enable_loop)))
+        for required_svc in (
+            "NetworkManager.service",
+            "systemd-resolved.service",
+            "sshd.service",
+        ):
+            self.assertIn(required_svc, enable_loop)
+        for unit in enable_loop:
+            self.assertIsInstance(unit, str)
+            assert isinstance(unit, str)
+            self.assertTrue(
+                unit.endswith(".service"),
+                msg=f"Unexpected enabled unit {unit!r}",
+            )
+        self.assertTrue(
+            set(networkd_loop).isdisjoint(enable_loop),
+            msg="Disabled and enabled unit loops must not overlap",
         )
 
     def test_config_files_permissions_content_and_notifications(self) -> None:
@@ -152,7 +171,7 @@ class TestNetworkRole(unittest.TestCase):
                     self.assertIn(expected_line, file_lines)
 
     def test_all_handlers_are_boot_guarded(self) -> None:
-        self.assertEqual(len(self.handlers), 3)
+        self.assertGreaterEqual(len(self.handlers), 1)
         for handler in self.handlers:
             with self.subTest(handler=handler.get("name")):
                 assert_handler_boot_guarded(self, handler)

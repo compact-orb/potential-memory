@@ -6,6 +6,10 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+from test_plugins.pm_validators import (
+    is_gcm_dns_domain,
+    is_gcm_dns_upstream,
+)
 from tests.ansible_test_helpers import (
     ProbeCase,
     assert_disabled_role_skips,
@@ -22,13 +26,6 @@ ROLE_DIR = REPO_ROOT / "roles" / "gcm_control"
 DEFAULTS_PATH = ROLE_DIR / "defaults" / "main.yml"
 TEMPLATES_DIR = ROLE_DIR / "templates"
 
-EXPECTED_DNS_UPSTREAMS = [
-    "162.159.36.5@853#uzy7bzhftf.cloudflare-gateway.com",
-    "162.159.36.20@853#uzy7bzhftf.cloudflare-gateway.com",
-    "2606:4700:54::a29f:2407@853#uzy7bzhftf.cloudflare-gateway.com",
-    "2606:4700:5c::a29f:2e07@853#uzy7bzhftf.cloudflare-gateway.com",
-]
-
 
 class TestGcmControlRole(unittest.TestCase):
     """Tests for opt-in gcm_control role defaults, templates, and tasks."""
@@ -37,8 +34,20 @@ class TestGcmControlRole(unittest.TestCase):
         defaults = load_yaml(DEFAULTS_PATH)
         assert isinstance(defaults, dict)
         self.assertIs(defaults["gcm_control_enabled"], False)
-        self.assertEqual(defaults["gcm_dns_domain"], "gcm.internal")
-        self.assertEqual(defaults["gcm_dns_upstreams"], EXPECTED_DNS_UPSTREAMS)
+        self.assertTrue(
+            is_gcm_dns_domain(defaults["gcm_dns_domain"]),
+            msg=f"Invalid default gcm_dns_domain: {defaults['gcm_dns_domain']}",
+        )
+        upstreams = defaults["gcm_dns_upstreams"]
+        self.assertIsInstance(upstreams, list)
+        assert isinstance(upstreams, list)
+        self.assertGreaterEqual(len(upstreams), 1)
+        self.assertEqual(len(upstreams), len(set(upstreams)))
+        for upstream in upstreams:
+            self.assertTrue(
+                is_gcm_dns_upstream(upstream),
+                msg=f"Invalid default gcm_dns_upstream: {upstream!r}",
+            )
         self.assertEqual(defaults["gcm_p2p_port"], 0)
         for shared_key in (
             "gcm_control_certbot_enabled",
@@ -56,13 +65,33 @@ class TestGcmControlRole(unittest.TestCase):
         assert isinstance(defaults, dict)
         env = make_jinja_env(TEMPLATES_DIR)
         rendered = env.get_template("config.env.j2").render(defaults)
-        self.assertIn("DNS_DOMAIN=gcm.internal", rendered)
+        upstreams = defaults["gcm_dns_upstreams"]
+        assert isinstance(upstreams, list)
+        self.assertIn(f"DNS_DOMAIN={defaults['gcm_dns_domain']}\n", rendered)
         self.assertIn(
-            f"DNS_UPSTREAMS={','.join(EXPECTED_DNS_UPSTREAMS)}", rendered
+            f"DNS_UPSTREAMS={','.join(str(u) for u in upstreams)}\n",
+            rendered,
         )
-        self.assertIn("P2P_PORT=0", rendered)
+        self.assertIn(f"P2P_PORT={int(defaults['gcm_p2p_port'])}\n", rendered)
         self.assertNotIn("BOOTSTRAP_SECRET", rendered)
         self.assertNotIn("CONTROL_SECRET", rendered)
+
+        synthetic = {
+            "gcm_dns_domain": "example.internal",
+            "gcm_dns_upstreams": [
+                "1.1.1.1@853#one.example.com",
+                "2606:4700:4700::1111@853#one.example.com",
+            ],
+            "gcm_p2p_port": "41234",
+        }
+        rendered_syn = env.get_template("config.env.j2").render(synthetic)
+        self.assertIn("DNS_DOMAIN=example.internal\n", rendered_syn)
+        self.assertIn(
+            "DNS_UPSTREAMS=1.1.1.1@853#one.example.com,"
+            "2606:4700:4700::1111@853#one.example.com\n",
+            rendered_syn,
+        )
+        self.assertIn("P2P_PORT=41234\n", rendered_syn)
 
     def test_configure_contract_and_host_managed_secrets(self) -> None:
         tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")

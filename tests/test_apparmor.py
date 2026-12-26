@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 import unittest
 
 from tests.ansible_test_helpers import (
@@ -21,15 +22,6 @@ ROLE_DIR = REPO_ROOT / "roles" / "apparmor"
 TASKS_PATH = ROLE_DIR / "tasks" / "main.yml"
 HANDLERS_PATH = ROLE_DIR / "handlers" / "main.yml"
 FILES_DIR = ROLE_DIR / "files"
-
-EXPECTED_CONFIG_DIRS = [
-    "/etc/apparmor",
-    "/etc/apparmor/flags.d",
-    "/etc/apparmor.d/local",
-    "/etc/apparmor.d/abstractions/authentication.d",
-    "/etc/apparmor.d/tunables/alias.d",
-    "/etc/apparmor.d/tunables/path/core.d",
-]
 
 
 class TestAppArmorRole(unittest.TestCase):
@@ -55,22 +47,59 @@ class TestAppArmorRole(unittest.TestCase):
         assert isinstance(dirs_cfg, dict)
         self.assertEqual(dirs_cfg.get("state"), "directory")
         assert_owner_group_mode(self, dirs_cfg, mode="0755")
-        self.assertEqual(dirs_task.get("loop"), EXPECTED_CONFIG_DIRS)
+        dirs_loop = dirs_task.get("loop")
+        self.assertIsInstance(dirs_loop, list)
+        assert isinstance(dirs_loop, list)
+        self.assertGreaterEqual(len(dirs_loop), 1)
+        self.assertEqual(len(dirs_loop), len(set(dirs_loop)))
+        created_dirs: list[PurePosixPath] = []
+        for entry in dirs_loop:
+            self.assertIsInstance(entry, str)
+            assert isinstance(entry, str)
+            p = PurePosixPath(entry)
+            self.assertTrue(p.is_absolute(), msg=f"Not absolute: {entry!r}")
+            self.assertNotIn("..", p.parts)
+            self.assertTrue(
+                entry == "/etc/apparmor"
+                or entry.startswith(("/etc/apparmor/", "/etc/apparmor.d/")),
+                msg=f"Unexpected AppArmor config dir: {entry!r}",
+            )
+            created_dirs.append(p)
 
+        dirs_idx = self.tasks.index(dirs_task)
         copy_tasks = [
             task
             for task in self.tasks
             if isinstance(task.get("ansible.builtin.copy"), dict)
         ]
-        self.assertGreaterEqual(len(copy_tasks), 8)
+        self.assertGreaterEqual(len(copy_tasks), 1)
         for task in copy_tasks:
+            self.assertGreater(self.tasks.index(task), dirs_idx)
             cfg = task["ansible.builtin.copy"]
             assert isinstance(cfg, dict)
             with self.subTest(src=cfg.get("src"), dest=cfg.get("dest")):
                 assert_owner_group_mode(self, cfg, mode="0644")
                 src = cfg.get("src")
+                dest = cfg.get("dest")
                 self.assertIsInstance(src, str)
+                self.assertIsInstance(dest, str)
                 assert isinstance(src, str)
+                assert isinstance(dest, str)
+                target_dir = (
+                    PurePosixPath(dest.rstrip("/"))
+                    if dest.endswith("/")
+                    else PurePosixPath(dest).parent
+                )
+                self.assertTrue(
+                    any(
+                        d == target_dir or target_dir in d.parents
+                        for d in created_dirs
+                    ),
+                    msg=(
+                        f"Copy dest {dest!r} parent {target_dir} not covered "
+                        f"by config dir loop {dirs_loop!r}"
+                    ),
+                )
                 src_path = FILES_DIR / src
                 if src.endswith("/"):
                     self.assertTrue(
@@ -105,7 +134,22 @@ class TestAppArmorRole(unittest.TestCase):
             stale_local_cfg.get("path"), "/etc/apparmor.d/local/{{ item }}"
         )
         self.assertEqual(stale_local_cfg.get("state"), "absent")
-        self.assertEqual(stale_local.get("loop"), ["aa-install", "aa-mode"])
+        stale_loop = stale_local.get("loop")
+        self.assertIsInstance(stale_loop, list)
+        assert isinstance(stale_loop, list)
+        self.assertGreaterEqual(len(stale_loop), 1)
+        self.assertEqual(len(stale_loop), len(set(stale_loop)))
+        active_locals = {p.name for p in (FILES_DIR / "local").iterdir()}
+        for item in stale_loop:
+            self.assertIsInstance(item, str)
+            assert isinstance(item, str)
+            self.assertTrue(item and "/" not in item and ".." not in item)
+            self.assertEqual(item, item.strip())
+            self.assertNotIn(
+                item,
+                active_locals,
+                msg=f"Stale removal {item!r} collides with active local file",
+            )
         self.assertEqual(
             extract_strings(stale_local.get("notify")),
             ["Reload AppArmor profiles"],

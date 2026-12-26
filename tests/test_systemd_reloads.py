@@ -337,9 +337,15 @@ class TestSystemdReloads(unittest.TestCase):
                     notifies = extract_strings(task.get("notify"))
                     self.assertNotIn(RELOAD_HANDLER_NAME, notifies)
 
+                    copy_cfg = task.get("ansible.builtin.copy")
+                    loop_items = task.get("loop")
                     if (
-                        isinstance(task.get("ansible.builtin.copy"), dict)
-                        and task.get("loop") == copied_units
+                        isinstance(copy_cfg, dict)
+                        and str(copy_cfg.get("dest", "")).startswith(
+                            "/etc/systemd/system/"
+                        )
+                        and isinstance(loop_items, list)
+                        and set(copied_units).issubset(loop_items)
                     ):
                         copy_idx = idx
                         reg = task.get("register")
