@@ -8,11 +8,56 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import overload
 
 from filter_plugins import pm_filters as pf
 from plugin_utils import pm_upstream
 from tests.ansible_test_helpers import NGINX_DEFAULTS_PATH, load_yaml
+
+
+class _NoDeepcopyMapping(Mapping[object, object]):
+    """Custom Mapping test double that forbids copy.deepcopy."""
+
+    def __init__(self, data: dict[object, object]) -> None:
+        self._data = data
+
+    def __getitem__(self, key: object) -> object:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[object]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __deepcopy__(self, memo: object) -> object:
+        raise AssertionError("copy.deepcopy should not be called on Mapping")
+
+
+class _NoDeepcopySequence(Sequence[object]):
+    """Custom Sequence test double that forbids copy.deepcopy."""
+
+    def __init__(self, items: list[object]) -> None:
+        self._items = items
+
+    @overload
+    def __getitem__(self, index: int) -> object: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[object]: ...
+
+    def __getitem__(
+        self, index: int | slice
+    ) -> object | Sequence[object]:
+        return self._items[index]
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __deepcopy__(self, memo: object) -> object:
+        raise AssertionError("copy.deepcopy should not be called on Sequence")
 
 
 class TestPmFilters(unittest.TestCase):
@@ -455,6 +500,124 @@ class TestPmFilters(unittest.TestCase):
         self.assertEqual(copied["nginx_trusted_proxies"], ["10.0.0.0/8"])
 
         for bad in (None, "not-a-mapping", ["nginx_vhost_name"]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(TypeError):
+                    pf.normalize_nginx_vhost(bad)
+
+    def test_normalize_nginx_vhost_isolates_nested_containers(self) -> None:
+        inner_list = ["a"]
+        inner_dict: dict[str, object] = {"nested": inner_list}
+        inner_set = {"x", "y"}
+        inner_frozenset = frozenset({"p", "q"})
+        inner_tuple = (["t1"], {"k": "v"})
+        vhost: dict[str, object] = {
+            "nginx_nested_dict": inner_dict,
+            "nginx_nested_set": inner_set,
+            "nginx_nested_frozenset": inner_frozenset,
+            "nginx_nested_tuple": inner_tuple,
+        }
+
+        normalized = pf.normalize_nginx_vhost(vhost)
+
+        # Mutate caller-owned nested containers.
+        inner_list.append("b")
+        inner_dict["added"] = True
+        inner_set.add("z")
+        inner_tuple[0].append("t2")
+        inner_tuple[1]["k"] = "changed"
+
+        copied_dict = normalized["nginx_nested_dict"]
+        copied_set = normalized["nginx_nested_set"]
+        copied_frozenset = normalized["nginx_nested_frozenset"]
+        copied_tuple = normalized["nginx_nested_tuple"]
+
+        self.assertIs(type(copied_dict), dict)
+        self.assertEqual(copied_dict, {"nested": ["a"]})
+        self.assertIs(type(copied_set), set)
+        self.assertEqual(copied_set, {"x", "y"})
+        self.assertIs(type(copied_frozenset), frozenset)
+        self.assertEqual(copied_frozenset, frozenset({"p", "q"}))
+        self.assertIs(type(copied_tuple), tuple)
+        self.assertEqual(copied_tuple, (["t1"], {"k": "v"}))
+
+    def test_normalize_nginx_vhost_avoids_deepcopy_for_custom_containers(
+        self,
+    ) -> None:
+        backing_list: list[object] = [
+            "origin.example.com",
+            _NoDeepcopyMapping({"header": "X-Test"}),
+        ]
+        backing_nested: dict[object, object] = {
+            "items": _NoDeepcopySequence(["one", "two"]),
+        }
+        lazy_vhost = _NoDeepcopyMapping(
+            {
+                "nginx_vhost_name": "demo",
+                "nginx_server_names": _NoDeepcopySequence(backing_list),
+                "nginx_nested": _NoDeepcopyMapping(backing_nested),
+                123: "numeric-key",
+            }
+        )
+
+        normalized = pf.normalize_nginx_vhost(lazy_vhost)
+
+        self.assertIs(type(normalized), dict)
+        self.assertEqual(normalized["nginx_vhost_name"], "demo")
+        self.assertEqual(normalized["123"], "numeric-key")
+
+        server_names = normalized["nginx_server_names"]
+        self.assertIs(type(server_names), list)
+        assert isinstance(server_names, list)
+        self.assertEqual(
+            server_names, ["origin.example.com", {"header": "X-Test"}]
+        )
+        self.assertIs(type(server_names[1]), dict)
+
+        nested = normalized["nginx_nested"]
+        self.assertIs(type(nested), dict)
+        assert isinstance(nested, dict)
+        self.assertIs(type(nested["items"]), list)
+        self.assertEqual(nested["items"], ["one", "two"])
+
+        backing_list.append("mutated.example.com")
+        backing_nested["extra"] = True
+        self.assertEqual(
+            normalized["nginx_server_names"],
+            ["origin.example.com", {"header": "X-Test"}],
+        )
+        self.assertEqual(normalized["nginx_nested"], {"items": ["one", "two"]})
+
+    def test_normalize_nginx_vhost_handles_scalars_bytes_and_bytearray(
+        self,
+    ) -> None:
+        raw_bytes = b"hello"
+        raw_bytearray = bytearray(b"world")
+        normalized = pf.normalize_nginx_vhost(
+            {
+                "nginx_none": None,
+                "nginx_str": "text",
+                "nginx_int": 42,
+                "nginx_float": 3.5,
+                "nginx_bool": True,
+                "nginx_bytes": raw_bytes,
+                "nginx_bytearray": raw_bytearray,
+            }
+        )
+
+        self.assertIsNone(normalized["nginx_none"])
+        self.assertEqual(normalized["nginx_str"], "text")
+        self.assertIs(type(normalized["nginx_str"]), str)
+        self.assertEqual(normalized["nginx_int"], 42)
+        self.assertEqual(normalized["nginx_float"], 3.5)
+        self.assertIs(normalized["nginx_bool"], True)
+        self.assertIs(normalized["nginx_bytes"], raw_bytes)
+        self.assertIs(type(normalized["nginx_bytearray"]), bytearray)
+        self.assertEqual(normalized["nginx_bytearray"], bytearray(b"world"))
+
+        raw_bytearray.extend(b"!")
+        self.assertEqual(normalized["nginx_bytearray"], bytearray(b"world"))
+
+        for bad in (b"bytes", bytearray(b"bytearray"), ("a", "b")):
             with self.subTest(bad=bad):
                 with self.assertRaises(TypeError):
                     pf.normalize_nginx_vhost(bad)
