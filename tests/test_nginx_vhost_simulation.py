@@ -132,7 +132,7 @@ class TestNginxVhostSimulation(unittest.TestCase):
             ("subpath_traversal", "/a/../b", "must not contain '..'"),
             ("subpath_semicolon", "/bad;subpath", "Invalid nginx_subpath"),
         )
-        cases = [
+        subpath_cases = [
             ProbeCase("valid_subpath", {}, expect_pass=True),
             ProbeCase(
                 "valid_minimal_nginx_vhost_uses_defaults",
@@ -213,6 +213,8 @@ class TestNginxVhostSimulation(unittest.TestCase):
                 expected_errors=("Invalid nginx_upstream",),
                 forbidden_errors=("list object has no element",),
             ),
+        ]
+        param_cases = [
             ProbeCase(
                 "bad_server_names_string",
                 _vhost_override(
@@ -324,13 +326,19 @@ class TestNginxVhostSimulation(unittest.TestCase):
                 expected_errors=("Invalid nginx_upstream_keepalive",),
             ),
         ]
-        batch = run_assertion_probe_batch(
+        subpath_batch = run_assertion_probe_batch(
             self,
             tasks=validate_tasks,
             base_vars=base_vars,
-            cases=cases,
+            cases=subpath_cases,
         )
-        combined = batch.combined_output
+        param_batch = run_assertion_probe_batch(
+            self,
+            tasks=validate_tasks,
+            base_vars=base_vars,
+            cases=param_cases,
+        )
+        combined = subpath_batch.combined_output + param_batch.combined_output
         for _, bad_sub, _ in redacted_subpaths:
             self.assertNotIn(bad_sub, combined)
         self.assertNotIn("/secret-mcp", combined)
