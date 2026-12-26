@@ -231,12 +231,19 @@ class TestLoadNginxVhostBaseVars(unittest.TestCase):
                 "nginx_client_max_body_size": "64k",
             }
         )
+        vhost = base_vars["nginx_vhost"]
+        assert isinstance(vhost, dict)
         for key in raw_defaults:
-            self.assertIn(key, base_vars)
-        self.assertIs(base_vars["nginx_certbot_enabled"], False)
-        self.assertEqual(base_vars["nginx_certbot_email"], "")
-        self.assertEqual(base_vars["nginx_vhost_name"], "demo")
-        self.assertEqual(base_vars["nginx_client_max_body_size"], "64k")
+            self.assertTrue(
+                key in vhost or key in base_vars,
+                msg=f"Missing default key {key!r}",
+            )
+        self.assertIs(vhost["nginx_certbot_enabled"], False)
+        self.assertEqual(vhost["nginx_certbot_email"], "")
+        self.assertEqual(vhost["nginx_vhost_name"], "demo")
+        self.assertEqual(vhost["nginx_client_max_body_size"], "64k")
+        self.assertNotIn("nginx_vhost_name", base_vars)
+        self.assertIs(base_vars["nginx_skip_validation"], False)
 
     def test_make_nginx_preflight_probe_cases_uses_prefix(self) -> None:
         cases = make_nginx_preflight_probe_cases("demo_svc")

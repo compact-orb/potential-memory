@@ -25,6 +25,7 @@ class TestPmFilters(unittest.TestCase):
             "pm_build_nginx_vhost_vars",
             "pm_nginx_sync_bunny",
             "pm_nginx_vhost_option_keys",
+            "pm_normalize_nginx_vhost",
             "pm_parse_nginx_upstream",
             "pm_url_path",
         }
@@ -396,6 +397,67 @@ class TestPmFilters(unittest.TestCase):
                 {},
                 nginx_defaults={},  # type: ignore[call-arg]
             )
+
+    def test_normalize_nginx_vhost_merges_defaults_and_preserves_none(
+        self,
+    ) -> None:
+        raw_defaults = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(raw_defaults, dict)
+        normalized = pf.normalize_nginx_vhost(
+            {
+                "nginx_vhost_name": "demo",
+                "nginx_cert_domain": "origin.example.com",
+                "nginx_server_names": ["origin.example.com"],
+                "nginx_upstream": "http://127.0.0.1:8000",
+                "nginx_client_max_body_size": "64k",
+                "nginx_trusted_proxies": None,
+            }
+        )
+        self.assertEqual(normalized["nginx_vhost_name"], "demo")
+        self.assertEqual(normalized["nginx_client_max_body_size"], "64k")
+        self.assertIsNone(normalized["nginx_trusted_proxies"])
+        self.assertEqual(
+            normalized["nginx_certbot_email"],
+            raw_defaults["nginx_certbot_email"],
+        )
+        self.assertEqual(
+            normalized["nginx_certbot_webroot"],
+            raw_defaults["nginx_certbot_webroot"],
+        )
+        self.assertEqual(
+            normalized["nginx_proxy_read_timeout"],
+            raw_defaults["nginx_proxy_read_timeout"],
+        )
+        self.assertEqual(
+            normalized["nginx_location_path"],
+            raw_defaults["nginx_location_path"],
+        )
+        self.assertIs(
+            normalized["nginx_restart_needed"],
+            raw_defaults["nginx_restart_needed"],
+        )
+        self.assertNotIn("nginx_skip_validation", normalized)
+        self.assertNotIn("nginx_bunny_cdn_enabled", normalized)
+
+        # Mutating returned mutable defaults must not leak across calls.
+        first = pf.normalize_nginx_vhost({})
+        second = pf.normalize_nginx_vhost({})
+        assert isinstance(first["nginx_extra_location_config"], list)
+        first["nginx_extra_location_config"].append("add_header X-Test 1;")
+        self.assertEqual(second["nginx_extra_location_config"], [])
+
+        # Mutating caller-supplied containers must not affect normalized output.
+        caller_proxies = ["10.0.0.0/8"]
+        copied = pf.normalize_nginx_vhost(
+            {"nginx_trusted_proxies": caller_proxies}
+        )
+        caller_proxies.append("192.0.2.0/24")
+        self.assertEqual(copied["nginx_trusted_proxies"], ["10.0.0.0/8"])
+
+        for bad in (None, "not-a-mapping", ["nginx_vhost_name"]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(TypeError):
+                    pf.normalize_nginx_vhost(bad)
 
 
 if __name__ == "__main__":

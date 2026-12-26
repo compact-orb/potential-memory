@@ -6,7 +6,7 @@
 # include validate_vhost.yml or service_vhost.yml with
 # nginx_service_validate_only: true for fail-fast preflight validation.
 #
-# Required inputs for vhost.yml:
+# Required nginx_vhost keys for vhost.yml / validate_vhost.yml:
 #   nginx_vhost_name: unique lowercase slug for /etc/nginx/conf.d/<name>.conf
 #   nginx_cert_domain: unproxied hostname issued via Certbot HTTP-01 webroot
 #   nginx_server_names: list of hostnames (include both origin and public CDN

@@ -4,16 +4,19 @@
 from __future__ import annotations
 
 import copy
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TypeVar
 
 import yaml
 
 from tests.ansible_test_helpers import (
+    FILTER_PLUGINS_DIR,
     ProbeCase,
     load_nginx_vhost_base_vars,
     load_yaml,
@@ -33,6 +36,30 @@ def _clone(obj: _T) -> _T:
     return copy.deepcopy(obj)
 
 
+def _vhost_override(
+    base_vars: Mapping[str, object],
+    updates: Mapping[str, object],
+) -> dict[str, object]:
+    """Return a ProbeCase override replacing keys inside nginx_vhost."""
+    base_vhost = base_vars["nginx_vhost"]
+    assert isinstance(base_vhost, Mapping)
+    merged = copy.deepcopy(dict(base_vhost))
+    merged.update(copy.deepcopy(dict(updates)))
+    return {"nginx_vhost": merged}
+
+
+def _ansible_filter_env() -> dict[str, str]:
+    """Return process env with repo filter_plugins on ANSIBLE_FILTER_PLUGINS."""
+    env = dict(os.environ)
+    existing = env.get("ANSIBLE_FILTER_PLUGINS", "")
+    env["ANSIBLE_FILTER_PLUGINS"] = (
+        f"{FILTER_PLUGINS_DIR}:{existing}"
+        if existing
+        else str(FILTER_PLUGINS_DIR)
+    )
+    return env
+
+
 class TestNginxVhostSimulation(unittest.TestCase):
     """Ansible assertion probes and multi-play simulations for roles/nginx."""
 
@@ -41,7 +68,6 @@ class TestNginxVhostSimulation(unittest.TestCase):
             NGINX_ROLE_DIR / "tasks" / "validate_vhost.yml"
         )
         assert isinstance(validate_tasks, list)
-        assert_task = validate_tasks[0]
         base_vars = load_nginx_vhost_base_vars(
             {
                 "nginx_vhost_name": "vaultwarden",
@@ -54,25 +80,34 @@ class TestNginxVhostSimulation(unittest.TestCase):
             ProbeCase("valid_bracketed_loopback", {}, expect_pass=True),
             ProbeCase(
                 "valid_https_bracketed_with_port_and_path",
-                {"nginx_upstream": "https://[2001:db8::1]:8443/api"},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_upstream": "https://[2001:db8::1]:8443/api"},
+                ),
                 expect_pass=True,
             ),
             ProbeCase(
                 "unbracketed_ipv6_with_port_rejected",
-                {"nginx_upstream": "http://2001:db8::1:8000"},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_upstream": "http://2001:db8::1:8000"},
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_upstream",),
             ),
             ProbeCase(
                 "malformed_bracketed_triple_colon_rejected",
-                {"nginx_upstream": "http://[2001:db8:::1]:8000"},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_upstream": "http://[2001:db8:::1]:8000"},
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_upstream",),
             ),
         )
         run_assertion_probe_batch(
             self,
-            tasks=[assert_task],
+            tasks=validate_tasks,
             base_vars=base_vars,
             cases=cases,
         )
@@ -82,7 +117,6 @@ class TestNginxVhostSimulation(unittest.TestCase):
             NGINX_ROLE_DIR / "tasks" / "validate_vhost.yml"
         )
         assert isinstance(validate_tasks, list)
-        assert_task = validate_tasks[0]
         base_vars = load_nginx_vhost_base_vars(
             {
                 "nginx_vhost_name": "vaultwarden",
@@ -98,18 +132,43 @@ class TestNginxVhostSimulation(unittest.TestCase):
             ("subpath_traversal", "/a/../b", "must not contain '..'"),
             ("subpath_semicolon", "/bad;subpath", "Invalid nginx_subpath"),
         )
-        cases = [
+        subpath_cases = [
             ProbeCase("valid_subpath", {}, expect_pass=True),
             ProbeCase(
+                "valid_minimal_nginx_vhost_uses_defaults",
+                {
+                    "nginx_vhost": {
+                        "nginx_vhost_name": "minimal",
+                        "nginx_cert_domain": "origin.example.com",
+                        "nginx_server_names": ["origin.example.com"],
+                        "nginx_upstream": "http://127.0.0.1:8000",
+                        "nginx_certbot_enabled": False,
+                    }
+                },
+                expect_pass=True,
+            ),
+            ProbeCase(
+                "non_mapping_nginx_vhost_rejected",
+                {"nginx_vhost": ["not-a-mapping"]},
+                expect_pass=False,
+                expected_errors=("Invalid nginx_vhost",),
+            ),
+            ProbeCase(
+                "explicit_null_trusted_proxies_in_vhost_rejected",
+                _vhost_override(base_vars, {"nginx_trusted_proxies": None}),
+                expect_pass=False,
+                expected_errors=("Invalid nginx_trusted_proxies",),
+            ),
+            ProbeCase(
                 "bad_vhost_name",
-                {"nginx_vhost_name": "bad_name"},
+                _vhost_override(base_vars, {"nginx_vhost_name": "bad_name"}),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_vhost_name",),
             ),
             *(
                 ProbeCase(
                     case_name,
-                    {"nginx_subpath": bad_sub},
+                    _vhost_override(base_vars, {"nginx_subpath": bad_sub}),
                     expect_pass=False,
                     expected_errors=(expected_msg,),
                     forbidden_errors=(bad_sub,),
@@ -118,22 +177,28 @@ class TestNginxVhostSimulation(unittest.TestCase):
             ),
             ProbeCase(
                 "subpath_with_upstream_path",
-                {
-                    "nginx_subpath": "/secret-mcp",
-                    "nginx_upstream": "http://127.0.0.1:9000/mcp",
-                },
+                _vhost_override(
+                    base_vars,
+                    {
+                        "nginx_subpath": "/secret-mcp",
+                        "nginx_upstream": "http://127.0.0.1:9000/mcp",
+                    },
+                ),
                 expect_pass=False,
                 expected_errors=("nginx_upstream must not include a path",),
                 forbidden_errors=("/secret-mcp",),
             ),
             ProbeCase(
                 "subpath_with_unix_upstream",
-                {
-                    "nginx_subpath": "/secret-mcp",
-                    "nginx_upstream": (
-                        "http://unix:/run/gcm-control/control.sock"
-                    ),
-                },
+                _vhost_override(
+                    base_vars,
+                    {
+                        "nginx_subpath": "/secret-mcp",
+                        "nginx_upstream": (
+                            "http://unix:/run/gcm-control/control.sock"
+                        ),
+                    },
+                ),
                 expect_pass=False,
                 expected_errors=(
                     "nginx_upstream must not include a path",
@@ -143,97 +208,137 @@ class TestNginxVhostSimulation(unittest.TestCase):
             ),
             ProbeCase(
                 "bad_upstream_no_scheme",
-                {"nginx_upstream": "no-scheme"},
+                _vhost_override(base_vars, {"nginx_upstream": "no-scheme"}),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_upstream",),
                 forbidden_errors=("list object has no element",),
             ),
+        ]
+        param_cases = [
             ProbeCase(
                 "bad_server_names_string",
-                {"nginx_server_names": "origin.example.com"},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_server_names": "origin.example.com"},
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_server_names",),
             ),
             ProbeCase(
                 "bad_server_names_mapping",
-                {"nginx_server_names": {"host": "origin.example.com"}},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_server_names": {"host": "origin.example.com"}},
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_server_names",),
             ),
             ProbeCase(
                 "bad_trusted_proxies_mapping",
-                {"nginx_trusted_proxies": {"proxy": "10.0.0.0/8"}},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_trusted_proxies": {"proxy": "10.0.0.0/8"}},
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_trusted_proxies",),
             ),
             ProbeCase(
                 "bad_trusted_proxies_invalid_cidr",
-                {"nginx_trusted_proxies": ["999.999.999.999/999"]},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_trusted_proxies": ["999.999.999.999/999"]},
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_trusted_proxies",),
             ),
             ProbeCase(
                 "bad_extra_location_config_mapping",
-                {"nginx_extra_location_config": {"directive": "on;"}},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_extra_location_config": {"directive": "on;"}},
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_extra_location_config",),
             ),
             ProbeCase(
                 "bad_extra_location_config_non_string_item",
-                {"nginx_extra_location_config": ["proxy_set_header X 1;", 42]},
+                _vhost_override(
+                    base_vars,
+                    {
+                        "nginx_extra_location_config": [
+                            "proxy_set_header X 1;",
+                            42,
+                        ]
+                    },
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_extra_location_config",),
             ),
             ProbeCase(
                 "missing_certbot_email",
-                {"nginx_certbot_enabled": True, "nginx_certbot_email": ""},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_certbot_enabled": True, "nginx_certbot_email": ""},
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_certbot_email",),
             ),
             ProbeCase(
                 "bad_client_max_body_size",
-                {"nginx_client_max_body_size": "10MB"},
+                _vhost_override(
+                    base_vars, {"nginx_client_max_body_size": "10MB"}
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_client_max_body_size",),
             ),
             ProbeCase(
                 "bad_real_ip_header",
-                {"nginx_real_ip_header": "Bad Header"},
+                _vhost_override(
+                    base_vars, {"nginx_real_ip_header": "Bad Header"}
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_real_ip_header",),
             ),
             ProbeCase(
                 "bad_proxy_read_timeout",
-                {"nginx_proxy_read_timeout": "60ms"},
+                _vhost_override(
+                    base_vars, {"nginx_proxy_read_timeout": "60ms"}
+                ),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_proxy_read_timeout",),
             ),
             ProbeCase(
                 "bool_proxy_read_timeout",
-                {"nginx_proxy_read_timeout": True},
+                _vhost_override(base_vars, {"nginx_proxy_read_timeout": True}),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_proxy_read_timeout",),
             ),
             ProbeCase(
                 "bad_upstream_keepalive",
-                {"nginx_upstream_keepalive": -1},
+                _vhost_override(base_vars, {"nginx_upstream_keepalive": -1}),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_upstream_keepalive",),
             ),
             ProbeCase(
                 "bool_upstream_keepalive",
-                {"nginx_upstream_keepalive": True},
+                _vhost_override(base_vars, {"nginx_upstream_keepalive": True}),
                 expect_pass=False,
                 expected_errors=("Invalid nginx_upstream_keepalive",),
             ),
         ]
-        batch = run_assertion_probe_batch(
+        subpath_batch = run_assertion_probe_batch(
             self,
-            tasks=[assert_task],
+            tasks=validate_tasks,
             base_vars=base_vars,
-            cases=cases,
+            cases=subpath_cases,
         )
-        combined = batch.combined_output
+        param_batch = run_assertion_probe_batch(
+            self,
+            tasks=validate_tasks,
+            base_vars=base_vars,
+            cases=param_cases,
+        )
+        combined = subpath_batch.combined_output + param_batch.combined_output
         for _, bad_sub, _ in redacted_subpaths:
             self.assertNotIn(bad_sub, combined)
         self.assertNotIn("/secret-mcp", combined)
@@ -359,13 +464,13 @@ class TestNginxVhostSimulation(unittest.TestCase):
             {
                 "name": "Check gcm_control ACME reload skipped",
                 "ansible.builtin.set_fact": {"_gcm_acme_reloaded": True},
-                "vars": {"nginx_restart_needed": True},
+                "vars": {"nginx_vhost": {"nginx_restart_needed": True}},
                 "when": _clone(reload_when),
             },
             {
                 "name": "Check gcm_control ACME restart runs",
                 "ansible.builtin.set_fact": {"_gcm_acme_restarted": True},
-                "vars": {"nginx_restart_needed": True},
+                "vars": {"nginx_vhost": {"nginx_restart_needed": True}},
                 "when": _clone(restart_when),
             },
             _clone(record_task),
@@ -455,9 +560,7 @@ class TestNginxVhostSimulation(unittest.TestCase):
                             "gather_facts": False,
                             "vars": {
                                 "systemd_is_booted": True,
-                                "nginx_restart_needed": defaults[
-                                    "nginx_restart_needed"
-                                ],
+                                "nginx_vhost": {},
                             },
                             "tasks": play_tasks,
                         }
@@ -468,6 +571,7 @@ class TestNginxVhostSimulation(unittest.TestCase):
             )
             res = subprocess.run(
                 ["ansible-playbook", "--inventory=localhost,", str(pb)],
+                env=_ansible_filter_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -484,7 +588,6 @@ class TestNginxVhostSimulation(unittest.TestCase):
             NGINX_ROLE_DIR / "tasks" / "validate_vhost.yml"
         )
         assert isinstance(validate_tasks, list)
-        assert_task = validate_tasks[0]
         base_vars = load_nginx_vhost_base_vars(
             {
                 "nginx_vhost_name": "gcm-control",
@@ -501,28 +604,36 @@ class TestNginxVhostSimulation(unittest.TestCase):
             ProbeCase("valid_unix_default", {}, expect_pass=True),
             ProbeCase(
                 "valid_nested_location",
-                {"nginx_location_path": "/api/v1/"},
+                _vhost_override(base_vars, {"nginx_location_path": "/api/v1/"}),
                 expect_pass=True,
             ),
             ProbeCase(
                 "unix_traversal",
-                {"nginx_upstream": "http://unix:/run/../bad.sock"},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_upstream": "http://unix:/run/../bad.sock"},
+                ),
                 expect_pass=False,
             ),
             ProbeCase(
                 "location_traversal",
-                {"nginx_location_path": "/v1/../v2/"},
+                _vhost_override(
+                    base_vars, {"nginx_location_path": "/v1/../v2/"}
+                ),
                 expect_pass=False,
             ),
             ProbeCase(
                 "subpath_and_location_exclusive",
-                {"nginx_subpath": "/sub", "nginx_location_path": "/v1/"},
+                _vhost_override(
+                    base_vars,
+                    {"nginx_subpath": "/sub", "nginx_location_path": "/v1/"},
+                ),
                 expect_pass=False,
             ),
         )
         run_assertion_probe_batch(
             self,
-            tasks=[assert_task],
+            tasks=validate_tasks,
             base_vars=base_vars,
             cases=cases,
         )
@@ -765,11 +876,13 @@ class TestNginxVhostSimulation(unittest.TestCase):
                                 {
                                     **_clone(local_webroot_task),
                                     "vars": {
-                                        "nginx_vhost_name": "svc1",
-                                        "nginx_certbot_enabled": False,
-                                        "nginx_certbot_webroot": str(
-                                            svc1_webroot
-                                        ),
+                                        "nginx_vhost": {
+                                            "nginx_vhost_name": "svc1",
+                                            "nginx_certbot_enabled": False,
+                                            "nginx_certbot_webroot": str(
+                                                svc1_webroot
+                                            ),
+                                        },
                                     },
                                 },
                                 {
@@ -777,17 +890,23 @@ class TestNginxVhostSimulation(unittest.TestCase):
                                     "ansible.builtin.set_fact": {
                                         "_svc1_timer_state": timer_state_expr,
                                     },
-                                    "vars": {"nginx_certbot_enabled": False},
+                                    "vars": {
+                                        "nginx_vhost": {
+                                            "nginx_certbot_enabled": False,
+                                        },
+                                    },
                                     "when": _clone(timer_when),
                                 },
                                 {
                                     **_clone(local_webroot_task),
                                     "vars": {
-                                        "nginx_vhost_name": "svc2",
-                                        "nginx_certbot_enabled": True,
-                                        "nginx_certbot_webroot": str(
-                                            svc2_webroot
-                                        ),
+                                        "nginx_vhost": {
+                                            "nginx_vhost_name": "svc2",
+                                            "nginx_certbot_enabled": True,
+                                            "nginx_certbot_webroot": str(
+                                                svc2_webroot
+                                            ),
+                                        },
                                     },
                                 },
                                 {
@@ -795,7 +914,11 @@ class TestNginxVhostSimulation(unittest.TestCase):
                                     "ansible.builtin.set_fact": {
                                         "_svc2_timer_state": timer_state_expr,
                                     },
-                                    "vars": {"nginx_certbot_enabled": True},
+                                    "vars": {
+                                        "nginx_vhost": {
+                                            "nginx_certbot_enabled": True,
+                                        },
+                                    },
                                     "when": _clone(timer_when),
                                 },
                                 {
@@ -816,6 +939,7 @@ class TestNginxVhostSimulation(unittest.TestCase):
             )
             res = subprocess.run(
                 ["ansible-playbook", "--inventory=localhost,", str(pb)],
+                env=_ansible_filter_env(),
                 capture_output=True,
                 text=True,
                 check=False,
