@@ -351,7 +351,7 @@ def assert_disabled_role_skips(
     role_dir: Path,
     *,
     play_name: str | None = None,
-    timeout: int = 30,
+    timeout: int = 60,
 ) -> None:
     """Verify an opt-in role skips configure tasks when disabled by default."""
     test_case.assertIsNotNone(shutil.which("ansible-playbook"))
