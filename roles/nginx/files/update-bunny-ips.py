@@ -644,7 +644,8 @@ def main(argv: list[str] | None = None) -> int:
     bunny_v6: list[ipaddress.IPv6Network] = []
     # Defer fcntl.flock acquisition until after HTTP fetches and sanity-floor
     # checks so slow network fetches do not block concurrent --skip-fetch runs
-    # (such as nginx-edge-firewall.service on boot).
+    # (such as Ansible runs from roles/nginx/tasks/base_setup.yml or manual
+    # operator invocations).
     if initial_cfg.bunny_enabled and not args.skip_fetch:
         raw_v4 = fetch_json_list(initial_cfg.v4_url)
         raw_v6 = fetch_json_list(initial_cfg.v6_url)
@@ -655,6 +656,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         fetched_bunny = True
 
+    # Re-parse args.config under _exclusive_lock so stale pre-fetch settings do
+    # not overwrite concurrent edits. Retry once on the second attempt if
+    # live_cfg.lock_path changed during the fetch so we lock the updated path.
     lock_path = initial_cfg.lock_path
     for attempt in range(2):
         with _exclusive_lock(lock_path):
