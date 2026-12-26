@@ -257,7 +257,12 @@ check_ansible() {
 run_unit_tests() {
     local py_bin
     py_bin="$(find_test_python)"
-    PYTHONDONTWRITEBYTECODE=1 "${py_bin}" -m unittest discover
+    if [[ -n "${TEST_JOBS:-}" ]]; then
+        PYTHONDONTWRITEBYTECODE=1 "${py_bin}" tests/run_tests.py \
+            --jobs "${TEST_JOBS}"
+    else
+        PYTHONDONTWRITEBYTECODE=1 "${py_bin}" tests/run_tests.py
+    fi
 }
 
 usage() {
@@ -270,6 +275,9 @@ Options:
   --help, -h    Show this help message and exit
   --lint-only   Run only lint and syntax checks (skip unit tests)
   --tests-only  Run only Python unit tests (skip lint and syntax checks)
+
+Environment:
+  TEST_JOBS     Worker count for parallel unit tests (default: CPU count)
 
 Exit codes:
   0  All selected checks passed

@@ -575,7 +575,7 @@ class TestNginxVhostSimulation(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
-                timeout=30,
+                timeout=60,
             )
         self.assertEqual(
             res.returncode,
@@ -809,7 +809,7 @@ class TestNginxVhostSimulation(unittest.TestCase):
                         capture_output=True,
                         text=True,
                         check=False,
-                        timeout=30,
+                        timeout=60,
                     )
                     self.assertEqual(
                         res.returncode,
@@ -943,7 +943,7 @@ class TestNginxVhostSimulation(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
-                timeout=30,
+                timeout=60,
             )
             self.assertEqual(
                 res.returncode,

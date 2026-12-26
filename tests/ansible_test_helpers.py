@@ -351,7 +351,7 @@ def assert_disabled_role_skips(
     role_dir: Path,
     *,
     play_name: str | None = None,
-    timeout: int = 30,
+    timeout: int = 60,
 ) -> None:
     """Verify an opt-in role skips configure tasks when disabled by default."""
     test_case.assertIsNotNone(shutil.which("ansible-playbook"))
@@ -424,7 +424,7 @@ def run_assertion_probe_batch(
     tasks: Sequence[object],
     base_vars: Mapping[str, object],
     cases: Sequence[ProbeCase],
-    timeout: int = 60,
+    timeout: int = 180,
 ) -> ProbeBatchResult:
     """Run assertion probe cases in one isolated multi-play playbook."""
     if not cases:

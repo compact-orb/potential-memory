@@ -529,7 +529,8 @@ Run all lint checks and unit tests together:
 ./lint.sh
 ```
 
-Or run lint checks and unit tests separately:
+Or run lint checks and unit tests separately (set `TEST_JOBS=1` to run unit
+tests serially):
 
 ```bash
 ./lint.sh --lint-only
