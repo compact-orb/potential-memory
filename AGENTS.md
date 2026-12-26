@@ -48,7 +48,9 @@ Sibling checkouts may exist at `../<repo>`:
 `./lint.sh` runs `bash -n`, `shellcheck`, 80-column checks on shell and Python
 files, `flake8`, `mypy`, workflow YAML validation, `systemd-analyze verify`,
 `yamllint`, `ansible-lint`, `ansible-playbook --syntax-check local.yml`, and
-`python3 -m unittest discover`.
+parallel unit tests via `tests/run_tests.py` (override worker count with
+`TEST_JOBS`, e.g. `TEST_JOBS=1` for serial execution). Pass `--lint-only` or
+`--tests-only` to run only lint checks or only unit tests.
 
 Before finishing any change that touches `roles/ansible_pull/files/`, verify
 byte-identical parity against a sibling `../solid-octo-couscous` checkout:
