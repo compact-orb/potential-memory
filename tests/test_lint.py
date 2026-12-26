@@ -36,13 +36,19 @@ def _run_lint_func(
     )
 
 
-def _copy_systemd_units(dest_root: Path) -> None:
+def _discover_repo_systemd_units() -> list[Path]:
+    units: list[Path] = []
     for ext in ("*.service", "*.timer", "*.path", "*.socket"):
-        for src in (REPO_ROOT / "roles").rglob(ext):
-            rel = src.relative_to(REPO_ROOT)
-            dst = dest_root / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+        units.extend((REPO_ROOT / "roles").rglob(ext))
+    return sorted(units, key=lambda p: str(p.relative_to(REPO_ROOT)))
+
+
+def _copy_systemd_units(dest_root: Path) -> None:
+    for src in _discover_repo_systemd_units():
+        rel = src.relative_to(REPO_ROOT)
+        dst = dest_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
 
 
 class TestLintCli(unittest.TestCase):
@@ -176,13 +182,18 @@ class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
         self.assertIn("duplicate key", bad_res.stderr)
 
     def test_check_systemd_units_accepts_repo_units(self) -> None:
+        expected_count = len(_discover_repo_systemd_units())
+        self.assertGreater(expected_count, 0)
         result = _run_lint_func("check_systemd_units", REPO_ROOT)
         self.assertEqual(
             result.returncode,
             0,
             msg=f"stdout={result.stdout}\nstderr={result.stderr}",
         )
-        self.assertIn("Verified 9 systemd unit files.", result.stdout)
+        self.assertIn(
+            f"Verified {expected_count} systemd unit files.",
+            result.stdout,
+        )
 
     def test_check_systemd_units_rejects_exec_strat_typo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
@@ -305,7 +316,11 @@ class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
             recorded[:3],
             ["verify", "--man=no", "--recursive-errors=no"],
         )
-        self.assertEqual(len(recorded), 12)
+        expected_units = [
+            str(p.relative_to(REPO_ROOT))
+            for p in _discover_repo_systemd_units()
+        ]
+        self.assertEqual(recorded[3:], expected_units)
 
     def test_recursive_errors_no_ignores_unrelated_host_units(self) -> None:
         if shutil.which("systemd-analyze") is None:

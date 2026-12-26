@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -22,6 +23,61 @@ SCRIPT_PATH = PORTAGE_ROLE / "files" / "trust-binpkg-key.sh"
 BINPKG_KEY_PATH = PORTAGE_ROLE / "files" / "binpkg.asc"
 DEFAULTS_PATH = PORTAGE_ROLE / "defaults" / "main.yml"
 TASKS_PATH = PORTAGE_ROLE / "tasks" / "main.yml"
+
+_OVERLAY_NAME_RE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_-]*\Z", re.ASCII)
+_PORTAGE_ATOM_RE = re.compile(
+    r"\A[A-Za-z0-9_][A-Za-z0-9+._-]*/[A-Za-z0-9_][A-Za-z0-9+_-]*\Z",
+    re.ASCII,
+)
+
+
+def _validate_portage_overlay_defaults(defaults: object) -> list[str]:
+    """Validate overlay names, community flags, and unmask package atoms."""
+    if not isinstance(defaults, dict):
+        return ["defaults must be a YAML mapping"]
+    repos = defaults.get("portage_ebuild_repositories")
+    if not isinstance(repos, list) or not repos:
+        return ["portage_ebuild_repositories must be a non-empty list"]
+
+    errors: list[str] = []
+    seen_names: set[str] = set()
+    community_count = 0
+
+    for idx, repo in enumerate(repos):
+        if not isinstance(repo, dict):
+            errors.append(f"repo[{idx}]: expected a mapping")
+            continue
+        name = repo.get("name")
+        if not isinstance(name, str) or not _OVERLAY_NAME_RE.match(name):
+            errors.append(f"repo[{idx}]: invalid overlay name {name!r}")
+            continue
+        if name in seen_names:
+            errors.append(f"duplicate overlay name {name!r}")
+        seen_names.add(name)
+
+        if repo.get("community_overlay"):
+            community_count += 1
+
+        if "unmask_packages" not in repo:
+            continue
+        pkgs = repo.get("unmask_packages")
+        if not isinstance(pkgs, list):
+            errors.append(f"{name}: unmask_packages must be a list")
+            continue
+        seen_pkgs: set[str] = set()
+        for pkg in pkgs:
+            if not isinstance(pkg, str) or not _PORTAGE_ATOM_RE.match(pkg):
+                errors.append(
+                    f"{name}: invalid category/package atom {pkg!r}"
+                )
+                continue
+            if pkg in seen_pkgs:
+                errors.append(f"{name}: duplicate unmask package {pkg!r}")
+            seen_pkgs.add(pkg)
+
+    if community_count == 0:
+        errors.append("expected at least one community_overlay repository")
+    return errors
 
 
 def _find_copy_task_content(tasks: list[dict[str, object]], dest: str) -> str:
@@ -408,13 +464,24 @@ class TestPortageOverlays(unittest.TestCase):
         assert isinstance(script_cfg, dict)
         self.assertIn("trust-binpkg-key.sh", str(script_cfg.get("cmd", "")))
 
+        defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+        repos = defaults.get("portage_ebuild_repositories")
+        assert isinstance(repos, list)
+        community_names = [
+            repo["name"]
+            for repo in repos
+            if isinstance(repo, dict) and repo.get("community_overlay")
+        ]
+        self.assertGreaterEqual(len(community_names), 1)
+
         mask_tpl = _find_copy_task_content(
             tasks, "/etc/portage/package.mask/overlays"
         )
         unmask_tpl = _find_copy_task_content(
             tasks, "/etc/portage/package.unmask/overlays"
         )
-        for overlay in ("guru", "steam-overlay", "gentoo-zh"):
+        for overlay in community_names:
             self.assertNotIn(overlay, mask_tpl)
             self.assertNotIn(overlay, unmask_tpl)
 
@@ -426,6 +493,19 @@ class TestPortageOverlays(unittest.TestCase):
         assert isinstance(defaults, dict)
         assert isinstance(tasks, list)
 
+        self.assertEqual(_validate_portage_overlay_defaults(defaults), [])
+
+        repos = defaults["portage_ebuild_repositories"]
+        assert isinstance(repos, list)
+        community_repos = [
+            repo for repo in repos if repo.get("community_overlay")
+        ]
+        non_community_names = [
+            repo["name"]
+            for repo in repos
+            if not repo.get("community_overlay")
+        ]
+
         mask_tpl = _find_copy_task_content(
             tasks, "/etc/portage/package.mask/overlays"
         )
@@ -434,43 +514,240 @@ class TestPortageOverlays(unittest.TestCase):
         )
 
         rendered_mask = _render_ansible_template(mask_tpl, defaults)
-        expected_mask = (
-            "# Default-deny all packages from unverified community overlays.\n"
-            "# Explicit allowlist entries live in package.unmask/overlays.\n"
-            "*/*::guru\n"
-            "*/*::steam-overlay\n"
-            "*/*::gentoo-zh\n"
+        self.assertIn(
+            "# Default-deny all packages from unverified community overlays.",
+            rendered_mask,
         )
-        self.assertEqual(rendered_mask, expected_mask)
+        self.assertIn(
+            "# Explicit allowlist entries live in package.unmask/overlays.",
+            rendered_mask,
+        )
+        mask_entries = [
+            line
+            for line in rendered_mask.splitlines()
+            if line and not line.startswith("#")
+        ]
+        expected_mask_entries = [
+            f"*/*::{repo['name']}" for repo in community_repos
+        ]
+        self.assertEqual(mask_entries, expected_mask_entries)
+        self.assertEqual(len(mask_entries), len(set(mask_entries)))
+        for name in non_community_names:
+            self.assertNotIn(f"::{name}\n", rendered_mask)
 
         rendered_unmask = _render_ansible_template(unmask_tpl, defaults)
-        expected_unmask = (
-            "# Explicit allowlist of community overlay packages and "
-            "transitive\n"
-            "# dependencies required by config/packages/* and "
-            "automatic-journey\n"
-            "# profiles. Keep synchronized with\n"
-            "# fluffy-couscous/portage/stage3/package.unmask/overlays.\n"
-            "\n"
-            "# ::guru\n"
-            "dev-libs/nanopb::guru\n"
-            "dev-python/icoextract::guru\n"
-            "dev-vcs/fvs2::guru\n"
-            "games-util/bottles::guru\n"
-            "games-util/chiaki-ng::guru\n"
-            "games-util/umu-launcher::guru\n"
-            "media-gfx/vkbasalt-cli::guru\n"
-            "net-vpn/amneziawg-tools::guru\n"
-            "\n"
-            "# ::steam-overlay\n"
-            "games-util/steam-launcher::steam-overlay\n"
-            "\n"
-            "# ::gentoo-zh\n"
-            "app-editors/antigravity::gentoo-zh\n"
-            "app-editors/antigravity-ide::gentoo-zh\n"
-            "dev-util/antigravity-cli::gentoo-zh\n"
+        self.assertIn(
+            "# Explicit allowlist of community overlay packages",
+            rendered_unmask,
         )
-        self.assertEqual(rendered_unmask, expected_unmask)
+        self.assertIn(
+            "fluffy-couscous/portage/stage3/package.unmask/overlays.",
+            rendered_unmask,
+        )
+
+        rendered_sections: list[tuple[str, list[str]]] = []
+        current_overlay: str | None = None
+        seen_atoms: set[str] = set()
+        for line in rendered_unmask.splitlines():
+            if not line:
+                continue
+            if line.startswith("# ::"):
+                current_overlay = line.removeprefix("# ::")
+                self.assertRegex(current_overlay, _OVERLAY_NAME_RE)
+                rendered_sections.append((current_overlay, []))
+                continue
+            if line.startswith("#"):
+                continue
+            self.assertIsNotNone(
+                current_overlay,
+                msg=f"Unmask atom {line!r} appeared before any section header",
+            )
+            self.assertNotIn("*", line)
+            self.assertIn("::", line)
+            atom, overlay = line.split("::", 1)
+            self.assertRegex(atom, _PORTAGE_ATOM_RE)
+            self.assertEqual(overlay, current_overlay)
+            self.assertNotIn(line, seen_atoms)
+            seen_atoms.add(line)
+            rendered_sections[-1][1].append(atom)
+
+        expected_sections = [
+            (repo["name"], list(repo.get("unmask_packages", [])))
+            for repo in community_repos
+            if repo.get("unmask_packages")
+        ]
+        self.assertEqual(rendered_sections, expected_sections)
+        for name in non_community_names:
+            self.assertNotIn(f"::{name}\n", rendered_unmask)
+
+    def test_overlay_templates_render_golden_format_for_synthetic_fixture(
+        self,
+    ) -> None:
+        tasks = load_yaml(TASKS_PATH)
+        assert isinstance(tasks, list)
+        mask_tpl = _find_copy_task_content(
+            tasks, "/etc/portage/package.mask/overlays"
+        )
+        unmask_tpl = _find_copy_task_content(
+            tasks, "/etc/portage/package.unmask/overlays"
+        )
+        fixture: dict[str, object] = {
+            "portage_ebuild_repositories": [
+                {"name": "first-party"},
+                {
+                    "name": "alpha-overlay",
+                    "community_overlay": True,
+                    "unmask_packages": [
+                        "app-misc/foo",
+                        "dev-libs/bar",
+                    ],
+                },
+                {
+                    "name": "empty-overlay",
+                    "community_overlay": True,
+                },
+                {
+                    "name": "beta-overlay",
+                    "community_overlay": True,
+                    "unmask_packages": ["sys-apps/baz"],
+                },
+            ]
+        }
+        self.assertEqual(_validate_portage_overlay_defaults(fixture), [])
+
+        self.assertEqual(
+            _render_ansible_template(mask_tpl, fixture),
+            (
+                "# Default-deny all packages from unverified community "
+                "overlays.\n"
+                "# Explicit allowlist entries live in "
+                "package.unmask/overlays.\n"
+                "*/*::alpha-overlay\n"
+                "*/*::empty-overlay\n"
+                "*/*::beta-overlay\n"
+            ),
+        )
+        self.assertEqual(
+            _render_ansible_template(unmask_tpl, fixture),
+            (
+                "# Explicit allowlist of community overlay packages and "
+                "transitive\n"
+                "# dependencies required by config/packages/* and "
+                "automatic-journey\n"
+                "# profiles. Keep synchronized with\n"
+                "# fluffy-couscous/portage/stage3/package.unmask/overlays.\n"
+                "\n"
+                "# ::alpha-overlay\n"
+                "app-misc/foo::alpha-overlay\n"
+                "dev-libs/bar::alpha-overlay\n"
+                "\n"
+                "# ::beta-overlay\n"
+                "sys-apps/baz::beta-overlay\n"
+            ),
+        )
+
+    def test_overlay_defaults_validator_rejects_bad_atoms_wildcards_dups(
+        self,
+    ) -> None:
+        defaults = load_yaml(DEFAULTS_PATH)
+        assert isinstance(defaults, dict)
+
+        # Routine addition of a valid atom passes without test edits.
+        valid_addition = copy.deepcopy(defaults)
+        repos = valid_addition["portage_ebuild_repositories"]
+        assert isinstance(repos, list)
+        first_community = next(
+            r
+            for r in repos
+            if isinstance(r, dict) and r.get("community_overlay")
+        )
+        first_community["unmask_packages"].append("app-misc/routine-example")
+        self.assertEqual(_validate_portage_overlay_defaults(valid_addition), [])
+
+        bad_cases: tuple[tuple[str, dict[str, object]], ...] = (
+            (
+                "wildcard_all",
+                {
+                    "portage_ebuild_repositories": [
+                        {
+                            "name": "demo",
+                            "community_overlay": True,
+                            "unmask_packages": ["*/*"],
+                        }
+                    ]
+                },
+            ),
+            (
+                "wildcard_pkg",
+                {
+                    "portage_ebuild_repositories": [
+                        {
+                            "name": "demo",
+                            "community_overlay": True,
+                            "unmask_packages": ["dev-libs/*"],
+                        }
+                    ]
+                },
+            ),
+            (
+                "malformed_atom",
+                {
+                    "portage_ebuild_repositories": [
+                        {
+                            "name": "demo",
+                            "community_overlay": True,
+                            "unmask_packages": ["no-category"],
+                        }
+                    ]
+                },
+            ),
+            (
+                "duplicate_atom",
+                {
+                    "portage_ebuild_repositories": [
+                        {
+                            "name": "demo",
+                            "community_overlay": True,
+                            "unmask_packages": [
+                                "app-misc/dup",
+                                "app-misc/dup",
+                            ],
+                        }
+                    ]
+                },
+            ),
+            (
+                "duplicate_overlay",
+                {
+                    "portage_ebuild_repositories": [
+                        {"name": "demo", "community_overlay": True},
+                        {"name": "demo", "community_overlay": True},
+                    ]
+                },
+            ),
+            (
+                "bad_overlay_name",
+                {
+                    "portage_ebuild_repositories": [
+                        {"name": "bad::name", "community_overlay": True},
+                    ]
+                },
+            ),
+            (
+                "no_community_overlays",
+                {
+                    "portage_ebuild_repositories": [
+                        {"name": "gentoo"},
+                    ]
+                },
+            ),
+        )
+        for label, payload in bad_cases:
+            with self.subTest(case=label):
+                self.assertTrue(
+                    _validate_portage_overlay_defaults(payload),
+                    msg=f"Expected validation errors for {label}",
+                )
 
     def test_adding_community_overlay_in_defaults_masks_automatically(
         self,
