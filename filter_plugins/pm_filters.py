@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -64,13 +64,30 @@ def nginx_vhost_option_keys(_unused: object = None) -> list[str]:
     return list(_NGINX_VHOST_OPTION_KEYS)
 
 
-_IMMUTABLE_SCALAR_TYPES = (str, int, float, bool)
+_IMMUTABLE_SCALAR_TYPES = (str, int, float, bool, bytes)
 
 
 def _copy_vhost_value(value: object) -> object:
-    """Return immutable scalars as-is and deep-copy mutable values."""
+    """Return scalars as-is and copy containers into plain Python types."""
     if value is None or isinstance(value, _IMMUTABLE_SCALAR_TYPES):
         return value
+    if isinstance(value, Mapping):
+        return {
+            _copy_vhost_value(k): _copy_vhost_value(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_copy_vhost_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_copy_vhost_value(item) for item in value)
+    if isinstance(value, set):
+        return {_copy_vhost_value(item) for item in value}
+    if isinstance(value, frozenset):
+        return frozenset(_copy_vhost_value(item) for item in value)
+    if isinstance(value, Sequence) and not isinstance(
+        value, (str, bytes, bytearray)
+    ):
+        return [_copy_vhost_value(item) for item in value]
     return copy.deepcopy(value)
 
 
