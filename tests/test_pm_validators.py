@@ -3,8 +3,14 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
+from plugin_utils import pm_upstream, pm_validation
 from test_plugins import pm_validators as pv
 
 
@@ -42,6 +48,57 @@ class TestPmValidators(unittest.TestCase):
         self.assertEqual(set(exported.keys()), expected_names)
         for name, fn in exported.items():
             self.assertTrue(callable(fn), msg=f"{name} must be callable")
+
+    def test_validators_share_plugin_utils_identity(self) -> None:
+        self.assertIs(pv.is_ipv4, pm_validation.is_ipv4)
+        self.assertIs(pv.is_ipv6, pm_validation.is_ipv6)
+        self.assertIs(pv.is_hostname, pm_validation.is_hostname)
+        self.assertIs(pv.is_port, pm_validation.is_port)
+        self.assertIs(pv.is_abs_path, pm_validation.is_abs_path)
+        self.assertIs(pm_upstream.is_ipv6, pm_validation.is_ipv6)
+        self.assertIs(pm_upstream.is_hostname, pm_validation.is_hostname)
+        self.assertIs(pm_upstream.is_port, pm_validation.is_port)
+        self.assertIs(pm_upstream.is_abs_path, pm_validation.is_abs_path)
+        exported = pv.TestModule().tests()
+        self.assertIs(exported["pm_hostname"], pm_validation.is_hostname)
+        self.assertIs(exported["pm_port"], pm_validation.is_port)
+        self.assertIs(exported["pm_abs_path"], pm_validation.is_abs_path)
+
+    def test_standalone_plugin_loads_without_repo_on_sys_path(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        plugin_path = repo_root / "test_plugins" / "pm_validators.py"
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+        script = (
+            "import importlib.util, sys\n"
+            f"repo_root = {str(repo_root)!r}\n"
+            f"plugin_path = {str(plugin_path)!r}\n"
+            "assert repo_root not in sys.path, sys.path\n"
+            "spec = importlib.util.spec_from_file_location(\n"
+            "    'standalone_pm_validators', plugin_path\n"
+            ")\n"
+            "assert spec is not None and spec.loader is not None\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "assert sys.path[-1] == repo_root, sys.path\n"
+            "tests = mod.TestModule().tests()\n"
+            "assert mod.is_hostname('example.com') is True\n"
+            "assert tests['pm_nginx_upstream']('http://127.0.0.1:8000')\n"
+            "assert not mod.is_nginx_upstream('http://127.0.0.1:000080')\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=tempfile.gettempdir(),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            res.returncode,
+            0,
+            msg=f"stdout={res.stdout}\nstderr={res.stderr}",
+        )
 
     def test_is_hostname(self) -> None:
         valid = (

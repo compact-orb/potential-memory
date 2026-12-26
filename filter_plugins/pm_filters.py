@@ -2,34 +2,18 @@
 
 from __future__ import annotations
 
-import importlib.util
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from types import ModuleType
 from urllib.parse import urlsplit
 
 import yaml
 
-_PM_UPSTREAM_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "plugin_utils"
-    / "pm_upstream.py"
-)
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
 
-
-def _load_pm_upstream() -> ModuleType:
-    """Load plugin_utils/pm_upstream.py relative to this plugin file."""
-    spec = importlib.util.spec_from_file_location(
-        "_pm_upstream", _PM_UPSTREAM_PATH
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Unable to load {_PM_UPSTREAM_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_PM_UPSTREAM = _load_pm_upstream()
+from plugin_utils.pm_upstream import parse_nginx_upstream  # noqa: E402
 
 _TRUE_STRINGS = frozenset({"1", "on", "t", "true", "y", "yes"})
 _FALSE_STRINGS = frozenset({"", "0", "f", "false", "n", "no", "off"})
@@ -106,20 +90,6 @@ def nginx_sync_bunny(
     return _as_bool(bunny_cdn_enabled) or (
         _as_bool(firewall_enabled) and _as_bool(firewall_allow_bunny)
     )
-
-
-def parse_nginx_upstream(
-    upstream: object,
-    vhost_name: str = "",
-    keepalive: object = 0,
-) -> dict[str, object]:
-    """Parse an http://, https://, or http://unix: NGINX upstream URL."""
-    result: dict[str, object] = _PM_UPSTREAM.parse_nginx_upstream(
-        upstream,
-        vhost_name=vhost_name,
-        keepalive=keepalive,
-    )
-    return result
 
 
 def url_path(url: object) -> str:

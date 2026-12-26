@@ -3,9 +3,15 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from filter_plugins import pm_filters as pf
+from plugin_utils import pm_upstream
 from tests.ansible_test_helpers import NGINX_DEFAULTS_PATH, load_yaml
 
 
@@ -25,6 +31,53 @@ class TestPmFilters(unittest.TestCase):
         self.assertEqual(set(exported.keys()), expected_names)
         for name, fn in exported.items():
             self.assertTrue(callable(fn), msg=f"{name} must be callable")
+
+    def test_parse_nginx_upstream_shares_plugin_utils_identity(self) -> None:
+        self.assertIs(
+            pf.parse_nginx_upstream, pm_upstream.parse_nginx_upstream
+        )
+        exported = pf.FilterModule().filters()
+        self.assertIs(
+            exported["pm_parse_nginx_upstream"],
+            pm_upstream.parse_nginx_upstream,
+        )
+
+    def test_standalone_plugin_loads_without_repo_on_sys_path(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        plugin_path = repo_root / "filter_plugins" / "pm_filters.py"
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+        script = (
+            "import importlib.util, sys\n"
+            f"repo_root = {str(repo_root)!r}\n"
+            f"plugin_path = {str(plugin_path)!r}\n"
+            "assert repo_root not in sys.path, sys.path\n"
+            "spec = importlib.util.spec_from_file_location(\n"
+            "    'standalone_pm_filters', plugin_path\n"
+            ")\n"
+            "assert spec is not None and spec.loader is not None\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "assert sys.path[-1] == repo_root, sys.path\n"
+            "filters = mod.FilterModule().filters()\n"
+            "parsed = filters['pm_parse_nginx_upstream'](\n"
+            "    'http://127.0.0.1:8000'\n"
+            ")\n"
+            "assert parsed['host'] == '127.0.0.1'\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=tempfile.gettempdir(),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            res.returncode,
+            0,
+            msg=f"stdout={res.stdout}\nstderr={res.stderr}",
+        )
 
     def test_nginx_vhost_option_keys_derived_from_defaults(self) -> None:
         raw_defaults = load_yaml(NGINX_DEFAULTS_PATH)
@@ -227,6 +280,7 @@ class TestPmFilters(unittest.TestCase):
             "http://[::1]:65536",
             "http://127.0.0.1:0",
             "http://127.0.0.1:65536",
+            "http://127.0.0.1:000080",
             "http://127.0.0.1:99999",
             "http://127.0.0.1:abc",
             "http://127.0.0.1:",
