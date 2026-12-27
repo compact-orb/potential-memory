@@ -30,6 +30,7 @@ EXPECTED_0755_DIRS = (
     "/etc/systemd/coredump.conf.d",
     "/etc/systemd/system.conf.d",
     "/etc/modprobe.d",
+    "/etc/polkit-1/rules.d",
     "/etc/sysctl.d",
     "/etc/environment.d",
 )
@@ -49,6 +50,7 @@ EXPECTED_STATIC_COPIES = (
     ),
     ("security-blacklist.conf", "/etc/modprobe.d/security-blacklist.conf"),
     ("pam-sudo", "/etc/pam.d/sudo"),
+    ("10-admin.rules", "/etc/polkit-1/rules.d/10-admin.rules"),
     ("99-security.conf", "/etc/sysctl.d/99-security.conf"),
     ("10-ssh-auth-sock.conf", "/etc/environment.d/10-ssh-auth-sock.conf"),
 )
@@ -253,6 +255,16 @@ class TestSecurityRole(unittest.TestCase):
             pam_sudo,
         )
         self.assertIn("include    system-auth", pam_sudo)
+
+        polkit_admin = (FILES_DIR / "10-admin.rules").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(
+            polkit_admin,
+            "polkit.addAdminRule(function(action, subject) {\n"
+            '    return ["unix-group:wheel"];\n'
+            "});\n",
+        )
 
         sysctl_lines = set(
             (FILES_DIR / "99-security.conf")
