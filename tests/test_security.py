@@ -49,6 +49,7 @@ EXPECTED_STATIC_COPIES = (
     ),
     ("security-blacklist.conf", "/etc/modprobe.d/security-blacklist.conf"),
     ("pam-sudo", "/etc/pam.d/sudo"),
+    ("10-admin.rules", "/etc/polkit-1/rules.d/10-admin.rules"),
     ("99-security.conf", "/etc/sysctl.d/99-security.conf"),
     ("10-ssh-auth-sock.conf", "/etc/environment.d/10-ssh-auth-sock.conf"),
 )
@@ -100,6 +101,16 @@ class TestSecurityRole(unittest.TestCase):
         assert isinstance(sudoers_dir_cfg, dict)
         self.assertEqual(sudoers_dir_cfg.get("state"), "directory")
         assert_owner_group_mode(self, sudoers_dir_cfg, mode="0750")
+
+        polkit_dir = find_task_by_dest(
+            self.tasks, "/etc/polkit-1/rules.d", module="ansible.builtin.file"
+        )
+        polkit_dir_cfg = polkit_dir["ansible.builtin.file"]
+        assert isinstance(polkit_dir_cfg, dict)
+        self.assertEqual(polkit_dir_cfg.get("state"), "directory")
+        assert_owner_group_mode(
+            self, polkit_dir_cfg, owner="polkitd", group="polkitd", mode="0700"
+        )
 
         wheel_task = find_task_by_dest(
             self.tasks, "/etc/sudoers.d/wheel", module="ansible.builtin.copy"
@@ -253,6 +264,16 @@ class TestSecurityRole(unittest.TestCase):
             pam_sudo,
         )
         self.assertIn("include    system-auth", pam_sudo)
+
+        polkit_admin = (FILES_DIR / "10-admin.rules").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(
+            polkit_admin,
+            "polkit.addAdminRule(function(action, subject) {\n"
+            '    return ["unix-group:wheel"];\n'
+            "});\n",
+        )
 
         sysctl_lines = set(
             (FILES_DIR / "99-security.conf")

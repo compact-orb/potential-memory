@@ -127,6 +127,22 @@
     group: root
     mode: '0644'
 
+- name: Create /etc/polkit-1/rules.d
+  ansible.builtin.file:
+    path: /etc/polkit-1/rules.d
+    state: directory
+    owner: polkitd
+    group: polkitd
+    mode: '0700'
+
+- name: Copy polkit admin rule to /etc/polkit-1/rules.d
+  ansible.builtin.copy:
+    src: 10-admin.rules
+    dest: /etc/polkit-1/rules.d/10-admin.rules
+    owner: root
+    group: root
+    mode: '0644'
+
 - name: Create /etc/sysctl.d
   ansible.builtin.file:
     path: /etc/sysctl.d

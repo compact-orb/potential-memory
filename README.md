@@ -81,17 +81,20 @@ Ensure the target Gentoo host satisfies these prerequisites before running
 7. **`pam_ssh_agent_auth` (`sys-auth/pam_ssh_agent_auth`)**:
    `roles/security/files/pam-sudo` configures `/etc/pam.d/sudo` to authenticate
    with `pam_ssh_agent_auth.so`.
-8. **`gpg` and `gpgconf` (`app-crypt/gnupg`)**:
+8. **`polkit` (`sys-auth/polkit`)**: `roles/security/tasks/main.yml` creates
+   `/etc/polkit-1/rules.d` owned by `polkitd:polkitd` (`0700`) and installs
+   `10-admin.rules`.
+9. **`gpg` and `gpgconf` (`app-crypt/gnupg`)**:
    `roles/portage/files/trust-binpkg-key.sh` runs `gpg` and `gpgconf` to import
    and trust `binpkg.asc` in `/etc/portage/gnupg`.
-9. **`auditd.service` (`sys-process/audit`) and `apparmor.service`
-   (`sys-apps/apparmor`)**: `roles/apparmor/tasks/main.yml` enables and starts
-   both services.
-10. **`NetworkManager` (`net-misc/networkmanager`) and `sshd.service`
+10. **`auditd.service` (`sys-process/audit`) and `apparmor.service`
+    (`sys-apps/apparmor`)**: `roles/apparmor/tasks/main.yml` enables and starts
+    both services.
+11. **`NetworkManager` (`net-misc/networkmanager`) and `sshd.service`
     (`net-misc/openssh`)**: `roles/network/tasks/main.yml` enables
     `NetworkManager-wait-online.service` and enables/starts
     `NetworkManager.service` and `sshd.service`.
-11. **Vaultwarden, `gcm-control`, `mail-mcp`, NGINX, and Certbot (opt-in)**:
+12. **Vaultwarden, `gcm-control`, `mail-mcp`, NGINX, and Certbot (opt-in)**:
     `www-servers/nginx`, `app-crypt/certbot` (`certbot.timer`),
     `net-firewall/nftables` (when `nginx_firewall_enabled: true`), plus
     `app-admin/vaultwarden` (+ `sqlite3`, `tar`, `gpg`/`gpgconf`,
@@ -223,8 +226,9 @@ sudo ansible-playbook local.yml --check --diff \
    `/etc/modprobe.d/security-blacklist.conf` and
    `/etc/sysctl.d/99-security.conf`, configures `/etc/sudoers.d/wheel` (with
    `SSH_AUTH_SOCK` preserved), writes `/etc/security/authorized_keys` and
-   `/etc/pam.d/sudo` for `pam_ssh_agent_auth`, and adds
-   `/etc/environment.d/10-ssh-auth-sock.conf`.
+   `/etc/pam.d/sudo` for `pam_ssh_agent_auth`, installs
+   `/etc/polkit-1/rules.d/10-admin.rules` for `wheel` polkit admin rules, and
+   adds `/etc/environment.d/10-ssh-auth-sock.conf`.
 6. **`apparmor`**: Creates `/var/cache/apparmor` (`0700`), installs AppArmor
    modes, `flags.d/`, `parser.conf`, Gentoo PAM abstractions and binary/pager
    tunables, the `verified-ansible-pull` profile, and `/etc/apparmor.d/local/`
