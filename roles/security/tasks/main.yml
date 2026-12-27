@@ -131,9 +131,9 @@
   ansible.builtin.file:
     path: /etc/polkit-1/rules.d
     state: directory
-    owner: root
-    group: root
-    mode: '0755'
+    owner: polkitd
+    group: polkitd
+    mode: '0700'
 
 - name: Copy polkit admin rule to /etc/polkit-1/rules.d
   ansible.builtin.copy:

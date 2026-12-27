@@ -30,7 +30,6 @@ EXPECTED_0755_DIRS = (
     "/etc/systemd/coredump.conf.d",
     "/etc/systemd/system.conf.d",
     "/etc/modprobe.d",
-    "/etc/polkit-1/rules.d",
     "/etc/sysctl.d",
     "/etc/environment.d",
 )
@@ -102,6 +101,16 @@ class TestSecurityRole(unittest.TestCase):
         assert isinstance(sudoers_dir_cfg, dict)
         self.assertEqual(sudoers_dir_cfg.get("state"), "directory")
         assert_owner_group_mode(self, sudoers_dir_cfg, mode="0750")
+
+        polkit_dir = find_task_by_dest(
+            self.tasks, "/etc/polkit-1/rules.d", module="ansible.builtin.file"
+        )
+        polkit_dir_cfg = polkit_dir["ansible.builtin.file"]
+        assert isinstance(polkit_dir_cfg, dict)
+        self.assertEqual(polkit_dir_cfg.get("state"), "directory")
+        assert_owner_group_mode(
+            self, polkit_dir_cfg, owner="polkitd", group="polkitd", mode="0700"
+        )
 
         wheel_task = find_task_by_dest(
             self.tasks, "/etc/sudoers.d/wheel", module="ansible.builtin.copy"
