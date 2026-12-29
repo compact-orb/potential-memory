@@ -268,11 +268,19 @@ sudo ansible-playbook local.yml --check --diff \
     `127.0.0.1:8002` with SSE buffering disabled and `25M` body limit, and
     starts each unit only when its host-managed secret file exists
     (`/etc/mail-mcp/config.toml` or `/etc/mcp-auth-proxy/secrets.env`).
+14. **`colab_mcp`**: Opt-in (`colab_mcp_enabled: false` by default). Renders
+    non-secret `/etc/colab-mcp/colab-mcp.env` (`127.0.0.1:8003`) and
+    `/etc/mcp-auth-proxy/colab-mcp.env` (`127.0.0.1:8004` targeting
+    `http://127.0.0.1:8003` without `/mcp`), proxies NGINX to
+    `127.0.0.1:8004` with SSE buffering disabled, `660s` timeout, and
+    `X-Request-ID`, and starts each unit only when its host-managed secret file
+    exists (`/etc/colab-mcp/colab_adc.json` or
+    `/etc/mcp-auth-proxy/colab-mcp.secrets.env`).
 
 ### Shared `nginx` Helper Role
 
-Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
-`roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
+Services such as `vaultwarden`, `gcm-control`, `mail-mcp`, and `colab-mcp`
+share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
 
 - `tasks_from: base.yml` runs at most once per host per play and installs
   `/etc/nginx/nginx.conf` (with catch-all `default_server` rejection: HTTP
@@ -281,7 +289,8 @@ Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
   `nginx.service`, and optional Bunny CDN IP sync (`update-bunny-ips.timer`)
   and `nftables` port-443 firewall (`nginx-edge-firewall.service`).
 - `tasks_from: service_vhost.yml` is the entrypoint used by opt-in service
-  roles (`vaultwarden`, `gcm_control`, and `mail_mcp`). It accepts a required
+  roles (`vaultwarden`, `gcm_control`, `mail_mcp`, and `colab_mcp`). It accepts
+  a required
   `nginx_service_vhost` mapping (`prefix`, `vhost_name`, `upstream`, plus
   optional per-service defaults for any per-vhost option key derived from
   `roles/nginx/defaults/main.yml` via `pm_nginx_vhost_option_keys`) and
@@ -322,7 +331,8 @@ Services such as `vaultwarden`, `gcm-control`, and `mail-mcp` share
   `/etc/nginx/conf.d/<nginx_vhost_name>.conf`. It requires the task-scoped
   `nginx_vhost` dict (supplied by `service_vhost.yml` or directly by callers)
   and applies canonical per-vhost defaults via `pm_normalize_nginx_vhost`.
-- Host-wide shared defaults: `vaultwarden`, `gcm_control`, and `mail_mcp` omit
+- Host-wide shared defaults: `vaultwarden`, `gcm_control`, `mail_mcp`, and
+  `colab_mcp` omit
   the six shared NGINX/Certbot defaults (`nginx_certbot_email`,
   `nginx_certbot_enabled`, `nginx_certbot_webroot`, `nginx_allow_edge_only`,
   `nginx_trusted_proxies`, and `nginx_real_ip_header`) from their role

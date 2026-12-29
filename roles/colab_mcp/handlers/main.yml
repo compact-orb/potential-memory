@@ -1,0 +1,16 @@
+---
+- name: Restart colab-mcp
+  ansible.builtin.systemd_service:
+    name: colab-mcp.service
+    state: restarted
+  when:
+    - systemd_is_booted
+    - _colab_mcp_adc_ready | default(false) | bool
+
+- name: Restart mcp-auth-proxy@colab-mcp
+  ansible.builtin.systemd_service:
+    name: mcp-auth-proxy@colab-mcp.service
+    state: restarted
+  when:
+    - systemd_is_booted
+    - _colab_mcp_auth_proxy_secrets_ready | default(false) | bool

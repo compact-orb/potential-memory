@@ -1,0 +1,23 @@
+---
+# Shared NGINX/Certbot defaults (colab_mcp_certbot_enabled,
+# colab_mcp_certbot_email, colab_mcp_certbot_webroot,
+# colab_mcp_allow_edge_only, colab_mcp_trusted_proxies,
+# colab_mcp_real_ip_header) fall back to roles/nginx/defaults/main.yml
+# unless overridden in /etc/ansible/local-vars.yml.
+colab_mcp_enabled: false
+colab_mcp_domain: ""
+colab_mcp_origin_domain: ""
+colab_mcp_client_max_body_size: 25M
+colab_mcp_http_host: "127.0.0.1"
+colab_mcp_http_port: 8003
+colab_mcp_http_path: /mcp
+colab_mcp_proxy_buffering: false
+colab_mcp_proxy_read_timeout: 660s
+colab_mcp_extra_location_config:
+  - "proxy_set_header X-Request-ID $request_id;"
+colab_mcp_auth_proxy_host: "127.0.0.1"
+colab_mcp_auth_proxy_port: 8004
+colab_mcp_auth_proxy_data_path: /var/lib/mcp-auth-proxy/colab-mcp
+colab_mcp_auth_proxy_refresh_grace_period: 60s
+colab_mcp_auth_proxy_trusted_proxies:
+  - "127.0.0.1/32"
