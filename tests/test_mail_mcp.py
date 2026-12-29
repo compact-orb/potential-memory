@@ -291,7 +291,12 @@ class TestMailMcpRole(unittest.TestCase):
             PROXY_ROLE_DIR / "tasks" / "service.yml"
         )
         assert isinstance(proxy_service_tasks, list)
-        proxy_service_vars = proxy_service_tasks[0]["vars"]
+        proxy_include_task = next(
+            t
+            for t in proxy_service_tasks
+            if isinstance(t, dict) and "ansible.builtin.include_tasks" in t
+        )
+        proxy_service_vars = proxy_include_task["vars"]
         service_vhost_tasks = load_yaml(
             REPO_ROOT / "roles" / "nginx" / "tasks" / "service_vhost.yml"
         )

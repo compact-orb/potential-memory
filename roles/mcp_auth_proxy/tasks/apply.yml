@@ -3,8 +3,8 @@
   ansible.builtin.include_tasks: validate.yml
   when: not (mcp_auth_proxy_skip_validation | default(false) | bool)
 
-# Shared proxy directory; mode 0750 allows group-scoped access while keeping
-# host-managed 0600 secrets unreadable to other users.
+# Shared proxy directory owned by root:root (mode 0750 blocks world traversal
+# while host-managed 0600 secrets stay readable only by root).
 - name: Ensure /etc/mcp-auth-proxy directory exists
   ansible.builtin.file:
     path: /etc/mcp-auth-proxy
@@ -71,6 +71,8 @@
     nginx_service_vhost: "{{ _mcp_nginx_service_vhost }}"
     nginx_skip_validation: true
 
+# Flush before a subsequent MCP role overwrites shared _mcp_auth_proxy_* host
+# facts and prevents the first service's restart handler from running.
 - name: >-
     Flush handlers before starting {{ mcp_auth_proxy_service.service_name }}
   ansible.builtin.meta: flush_handlers

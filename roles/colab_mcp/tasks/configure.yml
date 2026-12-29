@@ -31,14 +31,19 @@
   ansible.builtin.set_fact:
     _colab_mcp_adc_ready: "{{ _colab_mcp_adc_stat.stat.exists | bool }}"
 
-- name: Render /etc/colab-mcp/colab-mcp.env
+- name: Render /etc/colab-mcp.env
   ansible.builtin.template:
     src: colab-mcp.env.j2
-    dest: /etc/colab-mcp/colab-mcp.env
+    dest: /etc/colab-mcp.env
     owner: root
     group: root
     mode: '0600'
   notify: Restart colab-mcp
+
+- name: Remove stale /etc/colab-mcp/colab-mcp.env from LoadCredential directory
+  ansible.builtin.file:
+    path: /etc/colab-mcp/colab-mcp.env
+    state: absent
 
 - name: Configure mcp-auth-proxy@colab-mcp and colab-mcp NGINX virtual host
   ansible.builtin.include_role:

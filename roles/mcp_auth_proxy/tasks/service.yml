@@ -1,4 +1,53 @@
 ---
+# Entrypoint for shared mcp-auth-proxy helper role (roles/mcp_auth_proxy).
+#
+# Include roles/mcp_auth_proxy/tasks/service.yml with a required
+# mcp_auth_proxy_service mapping and optional invocation-scoped control flags:
+#
+# Required mcp_auth_proxy_service keys (all non-empty strings):
+#   prefix: role variable prefix (e.g. mail_mcp, colab_mcp)
+#   vhost_name: unique NGINX vhost slug for /etc/nginx/conf.d/<name>.conf
+#   env_path: rendered non-secret env file path under /etc/mcp-auth-proxy/
+#   secrets_path: host-managed secrets file path gating service startup
+#   service_name: systemd unit name (e.g. mcp-auth-proxy@colab-mcp.service)
+#
+# Optional control flags (invocation-scoped):
+#   mcp_auth_proxy_validate_only: true to run validate.yml only (preflight)
+#   mcp_auth_proxy_skip_validation: true to skip validate.yml inside apply.yml
+#
+# Expected caller variables (<prefix>_*):
+#   <prefix>_domain, <prefix>_http_host, <prefix>_http_port,
+#   <prefix>_auth_proxy_host, <prefix>_auth_proxy_port,
+#   <prefix>_auth_proxy_data_path, <prefix>_auth_proxy_refresh_grace_period,
+#   <prefix>_auth_proxy_trusted_proxies
+#
+# Delegates NGINX vhost validation/rendering to roles/nginx/tasks/
+# service_vhost.yml with proxy_buffering: false and flushes handlers in
+# apply.yml before starting the proxy unit.
+
+- name: Assert mcp_auth_proxy_service is a mapping
+  ansible.builtin.assert:
+    that:
+      - mcp_auth_proxy_service is defined
+      - mcp_auth_proxy_service is mapping
+    fail_msg: >-
+      Invalid mcp_auth_proxy_service: must be a mapping of proxy parameters.
+
+- name: Assert required mcp_auth_proxy_service keys are non-empty strings
+  ansible.builtin.assert:
+    that:
+      - item in mcp_auth_proxy_service
+      - mcp_auth_proxy_service[item] is string
+      - (mcp_auth_proxy_service[item] | trim | length) > 0
+    fail_msg: >-
+      Invalid mcp_auth_proxy_service.{{ item }}: must be a non-empty string.
+  loop:
+    - prefix
+    - vhost_name
+    - env_path
+    - secrets_path
+    - service_name
+
 - name: Apply mcp-auth-proxy task for {{ mcp_auth_proxy_service.vhost_name }}
   ansible.builtin.include_tasks: >-
     {{ 'validate.yml'

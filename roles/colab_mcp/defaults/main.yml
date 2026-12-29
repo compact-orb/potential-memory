@@ -7,11 +7,12 @@
 colab_mcp_enabled: false
 colab_mcp_domain: ""
 colab_mcp_origin_domain: ""
-colab_mcp_client_max_body_size: 25M
+colab_mcp_client_max_body_size: 1M
 colab_mcp_http_host: "127.0.0.1"
 colab_mcp_http_port: 8003
-colab_mcp_proxy_buffering: false
-colab_mcp_proxy_read_timeout: 660s
+# Override the 3600s SSE default to 720s (60s margin over colab-mcp's 660s
+# UPSTREAM_TIMEOUT_S) so the broker returns structured timeout errors.
+colab_mcp_proxy_read_timeout: 720s
 colab_mcp_extra_location_config:
   - "proxy_set_header X-Request-ID $request_id;"
 colab_mcp_auth_proxy_host: "127.0.0.1"
