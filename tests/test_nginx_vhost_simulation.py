@@ -17,6 +17,8 @@ import yaml
 
 from tests.ansible_test_helpers import (
     FILTER_PLUGINS_DIR,
+    ROLES_DIR,
+    TEST_PLUGINS_DIR,
     ProbeCase,
     load_nginx_vhost_base_vars,
     load_yaml,
@@ -1135,6 +1137,116 @@ class TestNginxVhostSimulation(unittest.TestCase):
             base_vars=base_vars,
             cases=cases,
         )
+
+    def test_service_vhost_preflight_single_pass_filter_counts(self) -> None:
+        self.assertIsNotNone(shutil.which("ansible-playbook"))
+        nginx_defaults = load_yaml(NGINX_DEFAULTS_PATH)
+        assert isinstance(nginx_defaults, dict)
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            counts_path = tmp / "filter_counts.log"
+            plugin_dir = tmp / "filter_plugins"
+            plugin_dir.mkdir()
+            (plugin_dir / "pm_filters.py").write_text(
+                (
+                    "import os, sys\n"
+                    f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+                    "from filter_plugins import pm_filters as _real\n"
+                    f"_LOG = {str(counts_path)!r}\n"
+                    "def _record(name):\n"
+                    "    with open(_LOG, 'a', encoding='utf-8') as fh:\n"
+                    "        fh.write(name + '\\n')\n"
+                    "_orig_build = _real.build_nginx_vhost_vars\n"
+                    "_orig_norm = _real.normalize_nginx_vhost\n"
+                    "def _counted_build(*args, **kwargs):\n"
+                    "    _record('pm_build_nginx_vhost_vars')\n"
+                    "    return _orig_build(*args, **kwargs)\n"
+                    "def _counted_norm(*args, **kwargs):\n"
+                    "    _record('pm_normalize_nginx_vhost')\n"
+                    "    return _orig_norm(*args, **kwargs)\n"
+                    "_real.build_nginx_vhost_vars = _counted_build\n"
+                    "_real.normalize_nginx_vhost = _counted_norm\n"
+                    "class FilterModule:\n"
+                    "    def filters(self):\n"
+                    "        f = _real.FilterModule().filters()\n"
+                    "        f['pm_build_nginx_vhost_vars'] = _counted_build\n"
+                    "        f['pm_normalize_nginx_vhost'] = _counted_norm\n"
+                    "        return f\n"
+                ),
+                encoding="utf-8",
+            )
+            play_vars: dict[str, object] = dict(nginx_defaults)
+            play_vars.update(
+                {
+                    "vaultwarden_domain": "https://vault.example.com",
+                    "vaultwarden_origin_domain": "origin.example.com",
+                    "vaultwarden_certbot_enabled": False,
+                }
+            )
+            pb = tmp / "preflight_counts.yml"
+            pb.write_text(
+                yaml.safe_dump(
+                    [
+                        {
+                            "name": "Count filters during service_vhost",
+                            "hosts": "localhost",
+                            "connection": "local",
+                            "gather_facts": False,
+                            "vars": play_vars,
+                            "tasks": [
+                                {
+                                    "name": "Preflight vaultwarden vhost",
+                                    "ansible.builtin.include_role": {
+                                        "name": "nginx",
+                                        "tasks_from": "service_vhost.yml",
+                                    },
+                                    "vars": {
+                                        "nginx_service_vhost": {
+                                            "prefix": "vaultwarden",
+                                            "vhost_name": "vaultwarden",
+                                            "upstream": (
+                                                "http://127.0.0.1:8000"
+                                            ),
+                                        },
+                                        "nginx_service_validate_only": True,
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+            env = dict(os.environ)
+            env["ANSIBLE_FILTER_PLUGINS"] = str(plugin_dir)
+            env["ANSIBLE_TEST_PLUGINS"] = str(TEST_PLUGINS_DIR)
+            env["ANSIBLE_ROLES_PATH"] = str(ROLES_DIR)
+            res = subprocess.run(
+                ["ansible-playbook", "--inventory=localhost,", str(pb)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+            self.assertEqual(
+                res.returncode,
+                0,
+                msg=f"stdout={res.stdout}\nstderr={res.stderr}",
+            )
+            calls = (
+                counts_path.read_text(encoding="utf-8").splitlines()
+                if counts_path.exists()
+                else []
+            )
+            build_calls = calls.count("pm_build_nginx_vhost_vars")
+            norm_calls = calls.count("pm_normalize_nginx_vhost")
+            self.assertGreaterEqual(build_calls, 1, msg=f"calls={calls}")
+            self.assertLessEqual(build_calls, 2, msg=f"calls={calls}")
+            self.assertGreaterEqual(norm_calls, 1, msg=f"calls={calls}")
+            self.assertLessEqual(norm_calls, 2, msg=f"calls={calls}")
 
 
 if __name__ == "__main__":

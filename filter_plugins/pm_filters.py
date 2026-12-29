@@ -17,6 +17,20 @@ if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
 
 from plugin_utils.pm_upstream import parse_nginx_upstream  # noqa: E402
+from plugin_utils.pm_validation import (  # noqa: E402
+    is_abs_path,
+    is_certbot_email,
+    is_hostname,
+    is_ip_or_cidr,
+    is_nginx_client_max_body_size,
+    is_nginx_location_path,
+    is_nginx_proxy_read_timeout,
+    is_nginx_real_ip_header,
+    is_nginx_upstream_keepalive,
+    is_nginx_vhost_name,
+    is_sequence_of,
+    is_subpath,
+)
 
 _TRUE_STRINGS = frozenset({"1", "on", "t", "true", "y", "yes"})
 _FALSE_STRINGS = frozenset({"", "0", "f", "false", "n", "no", "off"})
@@ -186,6 +200,145 @@ def build_nginx_vhost_vars(
     return result
 
 
+def _is_str(value: object) -> bool:
+    """Return True if *value* is a str instance."""
+    return isinstance(value, str)
+
+
+def _validation_error(fail_msg: str) -> dict[str, object]:
+    """Return a structured failure payload for validate_nginx_vhost."""
+    return {"ok": False, "fail_msg": fail_msg}
+
+
+def validate_nginx_vhost(
+    vhost: object,
+    var_prefix: object = "nginx",
+) -> dict[str, object]:
+    """Validate an NGINX vhost mapping in a single Python pass."""
+    if not isinstance(vhost, Mapping):
+        return _validation_error(
+            "Invalid nginx_vhost: must be a mapping of NGINX vhost parameters."
+        )
+
+    prefix = (
+        var_prefix
+        if isinstance(var_prefix, str) and var_prefix
+        else "nginx"
+    )
+    cert_domain_var = (
+        "nginx_cert_domain"
+        if prefix == "nginx"
+        else f"{prefix}_origin_domain"
+    )
+
+    v = normalize_nginx_vhost(vhost)
+
+    if not is_nginx_vhost_name(v.get("nginx_vhost_name")):
+        return _validation_error(
+            "Invalid nginx_vhost_name: must match ^[a-z0-9][a-z0-9-]*$."
+        )
+    if not is_hostname(v.get("nginx_cert_domain")):
+        return _validation_error(
+            f"Invalid {cert_domain_var}: must be a valid hostname."
+        )
+    if not is_sequence_of(
+        v.get("nginx_server_names"), is_hostname, allow_empty=False
+    ):
+        return _validation_error(
+            "Invalid nginx_server_names: must be a non-empty list of valid "
+            "hostnames."
+        )
+    if not is_abs_path(v["nginx_certbot_webroot"]):
+        return _validation_error(
+            f"Invalid {prefix}_certbot_webroot: must be an absolute path "
+            "([A-Za-z0-9._/-]+) without '..' segments."
+        )
+    if not is_nginx_client_max_body_size(v["nginx_client_max_body_size"]):
+        return _validation_error(
+            f"Invalid {prefix}_client_max_body_size: must match "
+            "^[0-9]+[kKmMgG]?$."
+        )
+    if not is_sequence_of(v["nginx_trusted_proxies"], is_ip_or_cidr):
+        return _validation_error(
+            f"Invalid {prefix}_trusted_proxies: must be a list of IP "
+            "addresses or CIDR ranges."
+        )
+    if not is_nginx_real_ip_header(v["nginx_real_ip_header"]):
+        return _validation_error(
+            f"Invalid {prefix}_real_ip_header: must match ^[A-Za-z0-9-]+$."
+        )
+    if not is_nginx_proxy_read_timeout(v["nginx_proxy_read_timeout"]):
+        return _validation_error(
+            f"Invalid {prefix}_proxy_read_timeout: must be empty or match "
+            "^[0-9]+[smhd]?$."
+        )
+    if not is_sequence_of(v["nginx_extra_location_config"], _is_str):
+        return _validation_error(
+            f"Invalid {prefix}_extra_location_config: must be a list of "
+            "NGINX directives."
+        )
+
+    try:
+        parsed_upstream = parse_nginx_upstream(v.get("nginx_upstream"))
+    except ValueError:
+        return _validation_error(
+            "Invalid nginx_upstream: must be an http://, https:// (with "
+            "bracketed IPv6 literals), or http://unix:/abs/path.sock URL "
+            "without '..' or invalid characters."
+        )
+
+    if not is_nginx_upstream_keepalive(v["nginx_upstream_keepalive"]):
+        return _validation_error(
+            f"Invalid {prefix}_upstream_keepalive: must be a non-negative "
+            "integer."
+        )
+
+    subpath = v["nginx_subpath"]
+    if not is_subpath(subpath, allow_empty=True):
+        return _validation_error(
+            f"Invalid {prefix}_subpath: must be empty or a slash-prefixed "
+            "path without a trailing slash, and must not contain '..' path "
+            "segments."
+        )
+
+    if isinstance(subpath, str) and len(subpath) > 0:
+        if bool(parsed_upstream["is_unix"]) or bool(parsed_upstream["path"]):
+            return _validation_error(
+                f"Invalid nginx_upstream with {prefix}_subpath: "
+                "nginx_upstream must not include a path, trailing slash, or "
+                f"Unix socket when {prefix}_subpath is set."
+            )
+
+    location_path = v["nginx_location_path"]
+    if not is_nginx_location_path(location_path):
+        return _validation_error(
+            f"Invalid {prefix}_location_path: must be empty or a path "
+            "starting and ending with '/' without '..' or empty segments."
+        )
+
+    if (
+        isinstance(location_path, str)
+        and len(location_path) > 0
+        and isinstance(subpath, str)
+        and len(subpath) > 0
+    ):
+        return _validation_error(
+            f"{prefix}_location_path and {prefix}_subpath are mutually "
+            "exclusive."
+        )
+
+    if _as_bool(v["nginx_certbot_enabled"]) and not is_certbot_email(
+        v["nginx_certbot_email"]
+    ):
+        return _validation_error(
+            f"Invalid {prefix}_certbot_email: required when "
+            f"{prefix}_certbot_enabled is true, must contain no whitespace, "
+            "and must not start with '-'."
+        )
+
+    return {"ok": True, "fail_msg": ""}
+
+
 class FilterModule:
     """Ansible Jinja2 filter plugin exposing potential-memory helpers."""
 
@@ -199,4 +352,5 @@ class FilterModule:
             "pm_normalize_nginx_vhost": normalize_nginx_vhost,
             "pm_parse_nginx_upstream": parse_nginx_upstream,
             "pm_url_path": url_path,
+            "pm_validate_nginx_vhost": validate_nginx_vhost,
         }

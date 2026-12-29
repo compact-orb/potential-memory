@@ -12,6 +12,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import overload
 
+import jinja2
+
 from filter_plugins import pm_filters as pf
 from plugin_utils import pm_upstream
 from tests.ansible_test_helpers import NGINX_DEFAULTS_PATH, load_yaml
@@ -73,6 +75,7 @@ class TestPmFilters(unittest.TestCase):
             "pm_normalize_nginx_vhost",
             "pm_parse_nginx_upstream",
             "pm_url_path",
+            "pm_validate_nginx_vhost",
         }
         self.assertEqual(set(exported.keys()), expected_names)
         for name, fn in exported.items():
@@ -621,6 +624,259 @@ class TestPmFilters(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(TypeError):
                     pf.normalize_nginx_vhost(bad)
+
+    def test_validate_nginx_vhost_valid_and_non_mapping(self) -> None:
+        minimal: dict[str, object] = {
+            "nginx_vhost_name": "demo",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": ["origin.example.com", "app.example.com"],
+            "nginx_upstream": "http://127.0.0.1:8000",
+            "nginx_certbot_enabled": False,
+        }
+        self.assertEqual(
+            pf.validate_nginx_vhost(minimal),
+            {"ok": True, "fail_msg": ""},
+        )
+
+        full: dict[str, object] = {
+            **minimal,
+            "nginx_upstream": "https://[2001:db8::1]:8443",
+            "nginx_subpath": "/vault",
+            "nginx_trusted_proxies": ["10.0.0.0/8", "2001:db8::/32"],
+            "nginx_proxy_read_timeout": "300s",
+            "nginx_extra_location_config": ["add_header X-Test 1;"],
+            "nginx_certbot_enabled": True,
+            "nginx_certbot_email": "ops@example.com",
+        }
+        self.assertEqual(
+            pf.validate_nginx_vhost(full, "vaultwarden"),
+            {"ok": True, "fail_msg": ""},
+        )
+
+        unix_vhost: dict[str, object] = {
+            **minimal,
+            "nginx_upstream": "http://unix:/run/gcm-control/control.sock",
+            "nginx_location_path": "/v1/",
+        }
+        self.assertEqual(
+            pf.validate_nginx_vhost(unix_vhost, "gcm_control"),
+            {"ok": True, "fail_msg": ""},
+        )
+
+        expected_mapping_err = (
+            "Invalid nginx_vhost: must be a mapping of NGINX vhost parameters."
+        )
+        for bad in (
+            None,
+            jinja2.Undefined(name="nginx_vhost"),
+            "not-a-mapping",
+            ["not-a-mapping"],
+            42,
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(
+                    pf.validate_nginx_vhost(bad),
+                    {"ok": False, "fail_msg": expected_mapping_err},
+                )
+
+    def test_validate_nginx_vhost_prefix_and_check_ordering(self) -> None:
+        base: dict[str, object] = {
+            "nginx_vhost_name": "demo",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": ["origin.example.com"],
+            "nginx_upstream": "http://127.0.0.1:8000",
+            "nginx_certbot_enabled": True,
+            "nginx_certbot_email": "ops@example.com",
+        }
+
+        # Default and empty/None prefix use nginx_cert_domain; custom prefix
+        # uses <prefix>_origin_domain and <prefix>_<option>.
+        bad_cert = {**base, "nginx_cert_domain": "bad host"}
+        for prefix in ("nginx", "", None):
+            with self.subTest(prefix=prefix):
+                res = pf.validate_nginx_vhost(bad_cert, prefix)
+                self.assertIs(res["ok"], False)
+                self.assertEqual(
+                    res["fail_msg"],
+                    "Invalid nginx_cert_domain: must be a valid hostname.",
+                )
+
+        res_custom = pf.validate_nginx_vhost(bad_cert, "vaultwarden")
+        self.assertEqual(
+            res_custom,
+            {
+                "ok": False,
+                "fail_msg": (
+                    "Invalid vaultwarden_origin_domain: "
+                    "must be a valid hostname."
+                ),
+            },
+        )
+
+        # Verify ordering: earlier check failures win over later ones.
+        ordered_failures: tuple[tuple[dict[str, object], str], ...] = (
+            (
+                {
+                    "nginx_vhost_name": "BAD",
+                    "nginx_cert_domain": "bad host",
+                },
+                "Invalid nginx_vhost_name:",
+            ),
+            (
+                {
+                    "nginx_cert_domain": "bad host",
+                    "nginx_server_names": [],
+                },
+                "Invalid svc_origin_domain:",
+            ),
+            (
+                {
+                    "nginx_server_names": [],
+                    "nginx_certbot_webroot": "relative/path",
+                },
+                "Invalid nginx_server_names:",
+            ),
+            (
+                {
+                    "nginx_certbot_webroot": "/var/../etc",
+                    "nginx_client_max_body_size": "10MB",
+                },
+                "Invalid svc_certbot_webroot:",
+            ),
+            (
+                {
+                    "nginx_client_max_body_size": "10MB",
+                    "nginx_trusted_proxies": ["bad"],
+                },
+                "Invalid svc_client_max_body_size:",
+            ),
+            (
+                {
+                    "nginx_trusted_proxies": None,
+                    "nginx_real_ip_header": "Bad Header",
+                },
+                "Invalid svc_trusted_proxies:",
+            ),
+            (
+                {
+                    "nginx_real_ip_header": "Bad Header",
+                    "nginx_proxy_read_timeout": "60ms",
+                },
+                "Invalid svc_real_ip_header:",
+            ),
+            (
+                {
+                    "nginx_proxy_read_timeout": True,
+                    "nginx_extra_location_config": "not-a-list",
+                },
+                "Invalid svc_proxy_read_timeout:",
+            ),
+            (
+                {
+                    "nginx_extra_location_config": [42],
+                    "nginx_upstream": "no-scheme",
+                },
+                "Invalid svc_extra_location_config:",
+            ),
+            (
+                {
+                    "nginx_upstream": "no-scheme",
+                    "nginx_upstream_keepalive": -1,
+                },
+                "Invalid nginx_upstream:",
+            ),
+            (
+                {
+                    "nginx_upstream_keepalive": True,
+                    "nginx_subpath": "no-slash",
+                },
+                "Invalid svc_upstream_keepalive:",
+            ),
+            (
+                {
+                    "nginx_subpath": "/trailing/",
+                    "nginx_upstream": "http://127.0.0.1:8000/path",
+                },
+                "Invalid svc_subpath:",
+            ),
+            (
+                {
+                    "nginx_subpath": "/secret",
+                    "nginx_upstream": "http://127.0.0.1:8000/path",
+                    "nginx_location_path": "bad",
+                },
+                "Invalid nginx_upstream with svc_subpath:",
+            ),
+            (
+                {
+                    "nginx_location_path": "/no-trailing",
+                    "nginx_subpath": "/secret",
+                },
+                "Invalid svc_location_path:",
+            ),
+            (
+                {
+                    "nginx_location_path": "/v1/",
+                    "nginx_subpath": "/secret",
+                    "nginx_certbot_email": "",
+                },
+                "svc_location_path and svc_subpath are mutually exclusive.",
+            ),
+            (
+                {"nginx_certbot_email": "-bad@example.com"},
+                "Invalid svc_certbot_email:",
+            ),
+        )
+        for overrides, expected_prefix in ordered_failures:
+            with self.subTest(expected=expected_prefix):
+                res = pf.validate_nginx_vhost({**base, **overrides}, "svc")
+                self.assertIs(res["ok"], False)
+                self.assertTrue(
+                    str(res["fail_msg"]).startswith(expected_prefix),
+                    msg=f"got {res['fail_msg']!r}",
+                )
+
+    def test_validate_nginx_vhost_redacts_secrets_and_upstream(self) -> None:
+        base: dict[str, object] = {
+            "nginx_vhost_name": "demo",
+            "nginx_cert_domain": "origin.example.com",
+            "nginx_server_names": ["origin.example.com"],
+            "nginx_upstream": "http://127.0.0.1:8000",
+            "nginx_certbot_enabled": False,
+        }
+        secret_subpath = "/top-secret-token-path"
+        raw_bad_upstream = "http://user:pass@bad;host:99999/secret"
+
+        res_bad_up = pf.validate_nginx_vhost(
+            {
+                **base,
+                "nginx_upstream": raw_bad_upstream,
+                "nginx_subpath": secret_subpath,
+            },
+            "mail_mcp",
+        )
+        self.assertIs(res_bad_up["ok"], False)
+        self.assertNotIn(secret_subpath, str(res_bad_up["fail_msg"]))
+        self.assertNotIn(raw_bad_upstream, str(res_bad_up["fail_msg"]))
+
+        res_bad_sub = pf.validate_nginx_vhost(
+            {**base, "nginx_subpath": "/secret;token"},
+            "mail_mcp",
+        )
+        self.assertIs(res_bad_sub["ok"], False)
+        self.assertNotIn("/secret;token", str(res_bad_sub["fail_msg"]))
+
+        res_up_path = pf.validate_nginx_vhost(
+            {
+                **base,
+                "nginx_subpath": secret_subpath,
+                "nginx_upstream": "http://127.0.0.1:8000/backend-secret",
+            },
+            "mail_mcp",
+        )
+        self.assertIs(res_up_path["ok"], False)
+        self.assertNotIn(secret_subpath, str(res_up_path["fail_msg"]))
+        self.assertNotIn("backend-secret", str(res_up_path["fail_msg"]))
 
 
 if __name__ == "__main__":

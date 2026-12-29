@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,36 +20,30 @@ from plugin_utils.pm_validation import (  # noqa: E402
     ASCII_DIGITS_RE as _ASCII_DIGITS_RE,
     HOSTNAME_RE as _HOSTNAME_RE,
     is_abs_path,
+    is_certbot_email,
     is_hostname,
+    is_ip_or_cidr,
     is_ipv6,
+    is_nginx_client_max_body_size,
+    is_nginx_location_path,
+    is_nginx_proxy_read_timeout,
+    is_nginx_real_ip_header,
+    is_nginx_upstream_keepalive,
+    is_nginx_vhost_name,
     is_port,
+    is_sequence,
+    is_sequence_of,
+    is_subpath,
 )
 from plugin_utils.pm_validation import is_ipv4  # noqa: E402, F401
 
-_PREFIX_LEN_RE = re.compile(r"\A[0-9]{1,3}\Z", re.ASCII)
 _DNS_PORT_RE = re.compile(r"\A[1-9][0-9]{0,4}\Z", re.ASCII)
-_SUBPATH_RE = re.compile(
-    r"\A/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*\Z",
-    re.ASCII,
-)
-_LOCATION_PATH_RE = re.compile(
-    r"\A/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/\Z",
-    re.ASCII,
-)
 _ENV_KEY_RE = re.compile(r"\A[A-Z_][A-Z0-9_]*\Z", re.ASCII)
-_CERTBOT_EMAIL_RE = re.compile(r"\A[^-\s][^\s]*\Z")
 _HTTPS_NO_WS_RE = re.compile(r"\Ahttps://[^\s]+\Z")
 _GO_DURATION_RE = re.compile(
     r"\A(?:0|(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|ms|s|m|h))+)\Z",
     re.ASCII,
 )
-_NGINX_VHOST_NAME_RE = re.compile(r"\A[a-z0-9][a-z0-9-]*\Z", re.ASCII)
-_NGINX_CLIENT_MAX_BODY_SIZE_RE = re.compile(
-    r"\A[0-9]+[kKmMgG]?\Z",
-    re.ASCII,
-)
-_NGINX_REAL_IP_HEADER_RE = re.compile(r"\A[A-Za-z0-9-]+\Z", re.ASCII)
-_NGINX_PROXY_READ_TIMEOUT_RE = re.compile(r"\A[0-9]+[smhd]?\Z", re.ASCII)
 _HTTP_REDIRECT_CODES = frozenset({301, 302, 307, 308})
 
 
@@ -73,31 +67,11 @@ def is_bare_host_or_ip(value: object) -> bool:
     return is_hostname(value)
 
 
-def is_ip_or_cidr(value: object) -> bool:
-    """Return True if *value* is a valid IPv4/IPv6 address or CIDR range."""
-    if not isinstance(value, str) or not value or "%" in value:
-        return False
-    if "/" in value:
-        addr_part, prefix_part = value.split("/", 1)
-        if not addr_part or not _PREFIX_LEN_RE.match(prefix_part):
-            return False
-    try:
-        ipaddress.ip_network(value, strict=False)
-    except ValueError:
-        return False
-    return True
-
-
 def is_cidr(value: object) -> bool:
     """Return True if *value* is a valid IPv4/IPv6 CIDR with '/prefix'."""
     if not isinstance(value, str) or "/" not in value:
         return False
     return is_ip_or_cidr(value)
-
-
-def is_certbot_email(value: object) -> bool:
-    """Return True if *value* is a non-empty Certbot email without spaces."""
-    return isinstance(value, str) and bool(_CERTBOT_EMAIL_RE.match(value))
 
 
 def is_https_url(value: object, origin_only: bool = False) -> bool:
@@ -182,70 +156,6 @@ def is_gcm_dns_domain(value: object) -> bool:
     return bool(_HOSTNAME_RE.match(value))
 
 
-def is_subpath(value: object, allow_empty: bool = False) -> bool:
-    """Return True for a slash-prefixed path without '..' or trailing '/'."""
-    if not isinstance(value, str):
-        return False
-    if value == "":
-        return allow_empty
-    return bool(_SUBPATH_RE.match(value)) and ".." not in value.split("/")
-
-
-def is_nginx_location_path(value: object, allow_empty: bool = True) -> bool:
-    """Return True for a path starting and ending with '/' without '..'."""
-    if not isinstance(value, str):
-        return False
-    if value == "":
-        return allow_empty
-    return bool(_LOCATION_PATH_RE.match(value)) and ".." not in value.split("/")
-
-
-def is_nginx_vhost_name(value: object) -> bool:
-    """Return True if *value* is a lowercase alphanumeric/hyphen vhost slug."""
-    return isinstance(value, str) and bool(_NGINX_VHOST_NAME_RE.match(value))
-
-
-def is_nginx_client_max_body_size(value: object) -> bool:
-    """Return True if *value* is a valid NGINX client_max_body_size token."""
-    return isinstance(value, str) and bool(
-        _NGINX_CLIENT_MAX_BODY_SIZE_RE.match(value)
-    )
-
-
-def is_nginx_real_ip_header(value: object) -> bool:
-    """Return True if *value* is a valid NGINX real_ip_header token."""
-    return isinstance(value, str) and bool(
-        _NGINX_REAL_IP_HEADER_RE.match(value)
-    )
-
-
-def is_nginx_proxy_read_timeout(
-    value: object,
-    allow_empty: bool = True,
-) -> bool:
-    """Return True for empty, non-negative int, or [0-9]+[smhd]? timeout."""
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
-        return value >= 0
-    if isinstance(value, str):
-        if value == "":
-            return allow_empty
-        return bool(_NGINX_PROXY_READ_TIMEOUT_RE.match(value))
-    return False
-
-
-def is_nginx_upstream_keepalive(value: object) -> bool:
-    """Return True for a non-negative integer or digit-only keepalive count."""
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
-        return value >= 0
-    if isinstance(value, str):
-        return bool(_ASCII_DIGITS_RE.match(value))
-    return False
-
-
 def is_env_map(value: object) -> bool:
     """Return True for a mapping with uppercase keys and single-line values."""
     if not isinstance(value, Mapping):
@@ -283,32 +193,18 @@ _ITEM_VALIDATORS: dict[str, Callable[[object], bool]] = {
 }
 
 
-def is_sequence(value: object, allow_empty: bool = True) -> bool:
-    """Return True if *value* is a sequence (excluding strings and mappings)."""
-    if isinstance(value, (str, bytes, bytearray, Mapping)):
-        return False
-    if not isinstance(value, Sequence):
-        return False
-    if not allow_empty and len(value) == 0:
-        return False
-    return True
-
-
 def is_list_of(
     value: object,
     item_type: str | None = None,
     allow_empty: bool = True,
 ) -> bool:
     """Return True if *value* is a non-mapping sequence of *item_type* items."""
-    if not is_sequence(value, allow_empty=allow_empty):
-        return False
     if item_type is None or item_type == "any":
-        return True
+        return is_sequence(value, allow_empty=allow_empty)
     validator = _ITEM_VALIDATORS.get(item_type)
     if validator is None:
         raise ValueError(f"Unknown item_type: {item_type!r}")
-    assert isinstance(value, Sequence)
-    return all(validator(item) for item in value)
+    return is_sequence_of(value, validator, allow_empty=allow_empty)
 
 
 class TestModule:
