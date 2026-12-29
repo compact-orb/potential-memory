@@ -322,13 +322,14 @@ share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
   `nginx_var_prefix` (`nginx_service_vhost.prefix`) so `validate_vhost.yml`
   reports caller-prefixed variable names (such as `<prefix>_origin_domain` and
   `<prefix>_certbot_email`) on validation failure.
-- `tasks_from: validate_vhost.yml` asserts that `nginx_vhost` is a mapping,
-  merges canonical per-vhost defaults from `roles/nginx/defaults/main.yml` via
-  `pm_normalize_nginx_vhost` (preserving explicit `null` overrides), and runs
-  16 standalone preflight assertions covering vhost naming, hostnames, paths,
-  body size, proxy/keepalive options, `subpath`/`location_path` mutual
-  exclusivity, and Certbot email requirements. It formats failure messages with
-  `nginx_var_prefix` (default `nginx`).
+- `tasks_from: validate_vhost.yml` runs a single `ansible.builtin.assert`
+  calling `pm_validate_nginx_vhost`, which verifies `nginx_vhost` is a mapping,
+  normalizes canonical per-vhost defaults from `roles/nginx/defaults/main.yml`
+  (preserving explicit `null` overrides), validates all vhost fields in one
+  Python pass (vhost naming, hostnames, paths, body size, proxy/keepalive
+  options, `subpath`/`location_path` mutual exclusivity, and Certbot email
+  requirements), and formats failure messages with `nginx_var_prefix` (default
+  `nginx`).
 - `tasks_from: vhost.yml` runs `validate_vhost.yml` (unless
   `nginx_skip_validation: true`), creates `nginx_certbot_webroot` and
   enables/starts `certbot.timer` when `nginx_certbot_enabled` is `true`,
