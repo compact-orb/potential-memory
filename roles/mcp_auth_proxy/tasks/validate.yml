@@ -1,0 +1,88 @@
+---
+- name: Assert mcp_auth_proxy_service is a mapping
+  ansible.builtin.assert:
+    that:
+      - mcp_auth_proxy_service is defined
+      - mcp_auth_proxy_service is mapping
+    fail_msg: >-
+      Invalid mcp_auth_proxy_service: must be a mapping of proxy parameters.
+
+- name: Validate mcp-auth-proxy configuration variables for {{ _mcp_p }}
+  ansible.builtin.assert:
+    that:
+      - item.ok | bool
+    fail_msg: "{{ item.fail_msg }}"
+  loop:
+    - name: "{{ _mcp_p }}_domain"
+      ok: >-
+        {{ lookup('ansible.builtin.vars', _mcp_p ~ '_domain')
+           is pm_https_origin_url }}
+      fail_msg: >-
+        Invalid {{ _mcp_p }}_domain: must be an https:// origin URL without
+        path, query, or fragment (required for mcp-auth-proxy EXTERNAL_URL).
+    - name: "{{ _mcp_p }}_http_host"
+      ok: >-
+        {{ lookup('ansible.builtin.vars', _mcp_p ~ '_http_host')
+           is pm_bare_host_or_ip }}
+      fail_msg: >-
+        Invalid {{ _mcp_p }}_http_host: must be a bare hostname, IPv4 address,
+        or unbracketed IPv6 address (without brackets or port).
+    - name: "{{ _mcp_p }}_http_port"
+      ok: >-
+        {{ lookup('ansible.builtin.vars', _mcp_p ~ '_http_port') is pm_port }}
+      fail_msg: >-
+        Invalid {{ _mcp_p }}_http_port: must be an integer between 1 and 65535.
+    - name: "{{ _mcp_p }}_auth_proxy_host"
+      ok: >-
+        {{ lookup('ansible.builtin.vars', _mcp_p ~ '_auth_proxy_host')
+           is pm_bare_host_or_ip }}
+      fail_msg: >-
+        Invalid {{ _mcp_p }}_auth_proxy_host: must be a bare hostname, IPv4
+        address, or unbracketed IPv6 address (without brackets or port).
+    - name: "{{ _mcp_p }}_auth_proxy_port"
+      ok: >-
+        {{ (lookup('ansible.builtin.vars', _mcp_p ~ '_auth_proxy_port')
+            is pm_port)
+           and ((lookup('ansible.builtin.vars', _mcp_p ~ '_auth_proxy_port')
+                 | int)
+                != (lookup('ansible.builtin.vars', _mcp_p ~ '_http_port')
+                    | int)) }}
+      fail_msg: >-
+        Invalid {{ _mcp_p }}_auth_proxy_port: must be 1..65535 and differ from
+        {{ _mcp_p }}_http_port.
+    - name: "{{ _mcp_p }}_auth_proxy_data_path"
+      ok: >-
+        {{ lookup('ansible.builtin.vars', _mcp_p ~ '_auth_proxy_data_path')
+           is pm_abs_path(allow_trailing_slash=false) }}
+      fail_msg: >-
+        Invalid {{ _mcp_p }}_auth_proxy_data_path: must be an absolute path
+        without '..' or a trailing '/'.
+    - name: "{{ _mcp_p }}_auth_proxy_refresh_grace_period"
+      ok: >-
+        {{ lookup(
+             'ansible.builtin.vars',
+             _mcp_p ~ '_auth_proxy_refresh_grace_period'
+           ) is pm_go_duration }}
+      fail_msg: >-
+        Invalid {{ _mcp_p }}_auth_proxy_refresh_grace_period: must be '0' or a
+        non-negative Go duration (e.g. '60s', '2m').
+    - name: "{{ _mcp_p }}_auth_proxy_trusted_proxies"
+      ok: >-
+        {{ lookup(
+             'ansible.builtin.vars',
+             _mcp_p ~ '_auth_proxy_trusted_proxies'
+           ) is pm_list_of('cidr') }}
+      fail_msg: >-
+        Invalid {{ _mcp_p }}_auth_proxy_trusted_proxies: must be a list of CIDR
+        ranges (e.g. 127.0.0.1/32).
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: >-
+    Validate NGINX vhost parameters for {{ mcp_auth_proxy_service.vhost_name }}
+  ansible.builtin.include_role:
+    name: nginx
+    tasks_from: service_vhost.yml
+  vars:
+    nginx_service_vhost: "{{ _mcp_nginx_service_vhost }}"
+    nginx_service_validate_only: true

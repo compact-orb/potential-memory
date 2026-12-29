@@ -1,75 +1,24 @@
 ---
-- name: Validate mail-mcp and mcp-auth-proxy configuration variables
+- name: Validate mail-mcp HTTP path
   ansible.builtin.assert:
     that:
-      - item.ok | bool
-    fail_msg: "{{ item.fail_msg }}"
-  loop:
-    - name: mail_mcp_domain
-      ok: "{{ mail_mcp_domain is pm_https_origin_url }}"
-      fail_msg: >-
-        Invalid mail_mcp_domain: must be an https:// origin URL without path,
-        query, or fragment (required for mcp-auth-proxy EXTERNAL_URL).
-    - name: mail_mcp_http_host
-      ok: "{{ mail_mcp_http_host is pm_bare_host_or_ip }}"
-      fail_msg: >-
-        Invalid mail_mcp_http_host: must be a bare hostname, IPv4 address, or
-        unbracketed IPv6 address (without brackets or port).
-    - name: mail_mcp_http_port
-      ok: "{{ mail_mcp_http_port is pm_port }}"
-      fail_msg: >-
-        Invalid mail_mcp_http_port: must be an integer between 1 and 65535.
-    - name: mail_mcp_http_path
-      ok: "{{ mail_mcp_http_path is pm_subpath }}"
-      fail_msg: >-
-        Invalid mail_mcp_http_path: must start with '/' without '..' or a
-        trailing '/'.
-    - name: mail_mcp_auth_proxy_host
-      ok: "{{ mail_mcp_auth_proxy_host is pm_bare_host_or_ip }}"
-      fail_msg: >-
-        Invalid mail_mcp_auth_proxy_host: must be a bare hostname, IPv4
-        address, or unbracketed IPv6 address (without brackets or port).
-    - name: mail_mcp_auth_proxy_port
-      ok: >-
-        {{ (mail_mcp_auth_proxy_port is pm_port)
-           and ((mail_mcp_auth_proxy_port | int)
-                != (mail_mcp_http_port | int)) }}
-      fail_msg: >-
-        Invalid mail_mcp_auth_proxy_port: must be 1..65535 and differ from
-        mail_mcp_http_port.
-    - name: mail_mcp_auth_proxy_data_path
-      ok: >-
-        {{ mail_mcp_auth_proxy_data_path
-           is pm_abs_path(allow_trailing_slash=false) }}
-      fail_msg: >-
-        Invalid mail_mcp_auth_proxy_data_path: must be an absolute path
-        without '..' or a trailing '/'.
-    - name: mail_mcp_auth_proxy_refresh_grace_period
-      ok: "{{ mail_mcp_auth_proxy_refresh_grace_period is pm_go_duration }}"
-      fail_msg: >-
-        Invalid mail_mcp_auth_proxy_refresh_grace_period: must be '0' or a
-        non-negative Go duration (e.g. '60s', '2m').
-    - name: mail_mcp_auth_proxy_trusted_proxies
-      ok: "{{ mail_mcp_auth_proxy_trusted_proxies is pm_list_of('cidr') }}"
-      fail_msg: >-
-        Invalid mail_mcp_auth_proxy_trusted_proxies: must be a list of CIDR
-        ranges (e.g. 127.0.0.1/32).
-  loop_control:
-    label: "{{ item.name }}"
+      - mail_mcp_http_path is pm_subpath
+    fail_msg: >-
+      Invalid mail_mcp_http_path: must start with '/' without '..' or a
+      trailing '/'.
 
-- name: Validate mail-mcp NGINX vhost parameters
+- name: Validate mail-mcp, mcp-auth-proxy, and NGINX vhost parameters
   ansible.builtin.include_role:
-    name: nginx
-    tasks_from: service_vhost.yml
+    name: mcp_auth_proxy
+    tasks_from: service.yml
   vars:
-    nginx_service_vhost: &mail_mcp_nginx_vhost
+    mcp_auth_proxy_service: &mail_mcp_auth_proxy
       prefix: mail_mcp
       vhost_name: mail-mcp
-      upstream: >-
-        http://{{ mail_mcp_auth_proxy_host
-                  | pm_bracket_ipv6_host }}:{{ mail_mcp_auth_proxy_port }}
-      proxy_buffering: false
-    nginx_service_validate_only: true
+      env_path: /etc/mcp-auth-proxy/mcp-auth-proxy.env
+      secrets_path: /etc/mcp-auth-proxy/secrets.env
+      service_name: mcp-auth-proxy.service
+    mcp_auth_proxy_validate_only: true
 
 - name: Ensure /etc/mail-mcp directory exists
   ansible.builtin.file:
@@ -79,31 +28,15 @@
     group: root
     mode: '0700'
 
-- name: Ensure /etc/mcp-auth-proxy directory exists
-  ansible.builtin.file:
-    path: /etc/mcp-auth-proxy
-    state: directory
-    owner: root
-    group: root
-    mode: '0750'
-
 - name: Stat host-managed /etc/mail-mcp/config.toml
   ansible.builtin.stat:
     path: /etc/mail-mcp/config.toml
   register: _mail_mcp_config_stat
   check_mode: false
 
-- name: Stat host-managed /etc/mcp-auth-proxy/secrets.env
-  ansible.builtin.stat:
-    path: /etc/mcp-auth-proxy/secrets.env
-  register: _mcp_auth_proxy_secrets_stat
-  check_mode: false
-
-- name: Set mail-mcp and mcp-auth-proxy readiness facts
+- name: Set mail-mcp readiness fact
   ansible.builtin.set_fact:
     _mail_mcp_config_ready: "{{ _mail_mcp_config_stat.stat.exists | bool }}"
-    _mcp_auth_proxy_secrets_ready: >-
-      {{ _mcp_auth_proxy_secrets_stat.stat.exists | bool }}
 
 - name: Render /etc/mail-mcp/mail-mcp.env
   ansible.builtin.template:
@@ -114,30 +47,13 @@
     mode: '0600'
   notify: Restart mail-mcp
 
-- name: Render /etc/mcp-auth-proxy/mcp-auth-proxy.env
-  ansible.builtin.template:
-    src: mcp-auth-proxy.env.j2
-    dest: /etc/mcp-auth-proxy/mcp-auth-proxy.env
-    owner: root
-    group: root
-    mode: '0600'
-  notify: Restart mcp-auth-proxy
-
-- name: Configure shared NGINX base
+- name: Configure mcp-auth-proxy and mail-mcp NGINX virtual host
   ansible.builtin.include_role:
-    name: nginx
-    tasks_from: base.yml
-
-- name: Configure mail-mcp NGINX virtual host (via mcp-auth-proxy)
-  ansible.builtin.include_role:
-    name: nginx
-    tasks_from: service_vhost.yml
+    name: mcp_auth_proxy
+    tasks_from: service.yml
   vars:
-    nginx_service_vhost: *mail_mcp_nginx_vhost
-    nginx_skip_validation: true
-
-- name: Flush handlers before starting mail-mcp and mcp-auth-proxy
-  ansible.builtin.meta: flush_handlers
+    mcp_auth_proxy_service: *mail_mcp_auth_proxy
+    mcp_auth_proxy_skip_validation: true
 
 - name: Enable and start mail-mcp.service when config.toml exists
   ansible.builtin.systemd_service:
@@ -146,13 +62,4 @@
     state: >-
       {{ 'started'
          if (systemd_is_booted and (_mail_mcp_config_ready | bool))
-         else omit }}
-
-- name: Enable and start mcp-auth-proxy.service when secrets.env exists
-  ansible.builtin.systemd_service:
-    name: mcp-auth-proxy.service
-    enabled: true
-    state: >-
-      {{ 'started'
-         if (systemd_is_booted and (_mcp_auth_proxy_secrets_ready | bool))
          else omit }}

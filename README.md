@@ -3,8 +3,9 @@
 Local Ansible playbook (`local.yml`) for configuring Gentoo Linux hosts with
 verified `ansible-pull`, bootloader updates, NetworkManager, Portage
 repositories, host hardening, AppArmor, zram, logind, ntsync, Sunshine, and
-opt-in Vaultwarden, `gcm-control`, and `mail-mcp` (with shared NGINX/Certbot
-helpers and encrypted Vaultwarden S3 backups).
+opt-in Vaultwarden, `gcm-control`, `mail-mcp`, and `colab-mcp` (with shared
+NGINX/Certbot and `mcp-auth-proxy` helpers and encrypted Vaultwarden S3
+backups).
 
 > **Security Warning:** `roles/security/defaults/main.yml` hardcodes a personal
 > SSH public key in `sudo_ssh_authorized_keys`. The `security` role writes this
@@ -94,12 +95,13 @@ Ensure the target Gentoo host satisfies these prerequisites before running
     (`net-misc/openssh`)**: `roles/network/tasks/main.yml` enables
     `NetworkManager-wait-online.service` and enables/starts
     `NetworkManager.service` and `sshd.service`.
-12. **Vaultwarden, `gcm-control`, `mail-mcp`, NGINX, and Certbot (opt-in)**:
-    `www-servers/nginx`, `app-crypt/certbot` (`certbot.timer`),
+12. **Vaultwarden, `gcm-control`, `mail-mcp`, `colab-mcp`, NGINX, and Certbot
+    (opt-in)**: `www-servers/nginx`, `app-crypt/certbot` (`certbot.timer`),
     `net-firewall/nftables` (when `nginx_firewall_enabled: true`), plus
     `app-admin/vaultwarden` (+ `sqlite3`, `tar`, `gpg`/`gpgconf`,
-    `net-misc/rclone`), `net-vpn/glowing-computing-machine`, or
-    `net-mail/mail-mcp` + `net-proxy/mcp-auth-proxy` for each enabled role.
+    `net-misc/rclone`), `net-vpn/glowing-computing-machine`,
+    `net-mail/mail-mcp` + `net-proxy/mcp-auth-proxy`, or
+    `net-misc/colab-mcp` + `net-proxy/mcp-auth-proxy` for each enabled role.
 
 ## Usage
 
@@ -189,7 +191,9 @@ sudo ansible-playbook local.yml --check --diff \
 
 ## Roles
 
-`local.yml` applies thirteen roles in the following order:
+`local.yml` applies fourteen roles in the following order (with internal
+task-scoped helper roles `roles/nginx` and `roles/mcp_auth_proxy` included by
+the opt-in service roles rather than listed as top-level roles):
 
 1. **`ansible_pull`**: Installs `/etc/ansible/repo.asc`,
    `/etc/ansible/github.asc`, `/usr/local/bin/ansible-pull-check.sh`, and
@@ -252,7 +256,8 @@ sudo ansible-playbook local.yml --check --diff \
     delegates reverse-proxy and Certbot TLS setup to the shared `nginx` helper
     role (`roles/nginx/{tasks/base.yml,tasks/service_vhost.yml}` with catch-all
     `default_server` rejection and per-service `/etc/nginx/conf.d/*.conf`
-    vhosts shared with `gcm-control` and `mail-mcp`), and installs daily
+    vhosts shared with `gcm-control`, `mail-mcp`, and `colab-mcp`), and
+    installs daily
     encrypted SQLite-to-S3 backups via `vaultwarden-backup.timer` (configured
     via `/etc/vaultwarden/backup.env`, `root:root`, `0600`).
 12. **`gcm_control`**: Opt-in (`gcm_control_enabled: false` by default).
@@ -345,8 +350,9 @@ share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
   `nginx_certbot_enabled: true`).
 - Key optional variables (defaults in `roles/nginx/defaults/main.yml`):
   `nginx_proxy_buffering` (default `true`; set `false` for SSE services like
-  `mail-mcp`, which also sets `gzip off;` and raises
-  `proxy_read_timeout`/`proxy_send_timeout` to `3600s`),
+  `mail-mcp` and `colab-mcp`, which also sets `gzip off;` and raises
+  `proxy_read_timeout`/`proxy_send_timeout` to `3600s` unless overridden, such
+  as `colab-mcp`'s `660s`),
   `nginx_proxy_request_buffering` (default `true`; set `false` for
   large/streaming uploads), `nginx_proxy_read_timeout`,
   `nginx_client_max_body_size`, `nginx_trusted_proxies`,
@@ -529,6 +535,41 @@ Host-managed files (`root:root`, `0600`, never written by Ansible):
 - `/etc/mcp-auth-proxy/secrets.env`: Must contain `PASSWORD_HASH=<bcrypt>`
   (loaded via `EnvironmentFile=`, never on argv). Ansible starts
   `mcp-auth-proxy.service` only when this file exists.
+
+### Opt-in `colab-mcp` + `mcp-auth-proxy@colab-mcp` Configuration (No Secrets in Git)
+
+Add non-secret settings to `/etc/ansible/local-vars.yml`:
+
+```yaml
+colab_mcp_enabled: true
+colab_mcp_domain: "https://colab.example.com"
+colab_mcp_origin_domain: "colab-origin.example.com"
+colab_mcp_certbot_email: "admin@example.com"
+# Optional: restrict HTTPS to Bunny CDN + nginx_firewall_extra_cidrs
+colab_mcp_allow_edge_only: false
+```
+
+`colab_mcp_domain` must be an `https://` origin URL without a path (required by
+`mcp-auth-proxy` `EXTERNAL_URL`). NGINX proxies only to
+`mcp-auth-proxy@colab-mcp` (`127.0.0.1:8004`) with SSE buffering disabled,
+`660s` read/send timeouts, and `X-Request-ID`, never directly to `colab-mcp`
+(`127.0.0.1:8003`). `MCP_AUTH_PROXY_TARGET` omits `/mcp` because
+`mcp-auth-proxy` joins request paths onto the target URL and `colab-mcp` serves
+`/mcp` directly. `colab_mcp_auth_proxy_trusted_proxies` defaults to
+`["127.0.0.1/32"]` (CIDR notation is required).
+
+Host-managed files (`root:root`, `0600`, never written by Ansible):
+
+- `/etc/colab-mcp/colab_adc.json`: Required OAuth ADC credentials loaded via
+  `LoadCredential=` by `colab-mcp.service`. The unit enforces
+  `ConditionPathExists` and Ansible checks existence before starting it.
+- `/etc/colab-mcp/{gcp_sa.json,github_app.json,github_app.pem,bunny_s3.json}`:
+  Optional host-managed credential files (`root:root`, `0600`) for additional
+  integrations.
+- `/etc/mcp-auth-proxy/colab-mcp.secrets.env`: Must contain
+  `PASSWORD_HASH=<bcrypt>` (loaded via optional `EnvironmentFile=-`, never on
+  argv). Ansible starts `mcp-auth-proxy@colab-mcp.service` only when this file
+  exists.
 
 ## Validation
 

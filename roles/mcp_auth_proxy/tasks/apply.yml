@@ -1,0 +1,89 @@
+---
+- name: Validate mcp-auth-proxy parameters for {{ _mcp_p }}
+  ansible.builtin.include_tasks: validate.yml
+  when: not (mcp_auth_proxy_skip_validation | default(false) | bool)
+
+# Shared proxy directory; mode 0750 allows group-scoped access while keeping
+# host-managed 0600 secrets unreadable to other users.
+- name: Ensure /etc/mcp-auth-proxy directory exists
+  ansible.builtin.file:
+    path: /etc/mcp-auth-proxy
+    state: directory
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Stat host-managed {{ mcp_auth_proxy_service.secrets_path }}
+  ansible.builtin.stat:
+    path: "{{ mcp_auth_proxy_service.secrets_path }}"
+  register: _mcp_auth_proxy_secrets_stat
+  check_mode: false
+
+- name: Set readiness facts for {{ mcp_auth_proxy_service.service_name }}
+  ansible.builtin.set_fact:
+    _mcp_auth_proxy_service_name: "{{ mcp_auth_proxy_service.service_name }}"
+    _mcp_auth_proxy_secrets_ready: >-
+      {{ _mcp_auth_proxy_secrets_stat.stat.exists | bool }}
+
+- name: Render {{ mcp_auth_proxy_service.env_path }}
+  ansible.builtin.template:
+    src: mcp-auth-proxy.env.j2
+    dest: "{{ mcp_auth_proxy_service.env_path }}"
+    owner: root
+    group: root
+    mode: '0600'
+  vars:
+    mcp_auth_proxy_domain: >-
+      {{ lookup('ansible.builtin.vars', _mcp_p ~ '_domain') }}
+    mcp_auth_proxy_http_host: >-
+      {{ lookup('ansible.builtin.vars', _mcp_p ~ '_http_host') }}
+    mcp_auth_proxy_http_port: >-
+      {{ lookup('ansible.builtin.vars', _mcp_p ~ '_http_port') }}
+    mcp_auth_proxy_host: >-
+      {{ lookup('ansible.builtin.vars', _mcp_p ~ '_auth_proxy_host') }}
+    mcp_auth_proxy_port: >-
+      {{ lookup('ansible.builtin.vars', _mcp_p ~ '_auth_proxy_port') }}
+    mcp_auth_proxy_data_path: >-
+      {{ lookup('ansible.builtin.vars', _mcp_p ~ '_auth_proxy_data_path') }}
+    mcp_auth_proxy_refresh_grace_period: >-
+      {{ lookup(
+           'ansible.builtin.vars',
+           _mcp_p ~ '_auth_proxy_refresh_grace_period'
+         ) }}
+    mcp_auth_proxy_trusted_proxies: >-
+      {{ lookup(
+           'ansible.builtin.vars',
+           _mcp_p ~ '_auth_proxy_trusted_proxies'
+         ) }}
+  notify: Restart mcp-auth-proxy service
+
+- name: Configure shared NGINX base
+  ansible.builtin.include_role:
+    name: nginx
+    tasks_from: base.yml
+
+- name: >-
+    Configure NGINX virtual host for {{ mcp_auth_proxy_service.vhost_name }}
+  ansible.builtin.include_role:
+    name: nginx
+    tasks_from: service_vhost.yml
+  vars:
+    nginx_service_vhost: "{{ _mcp_nginx_service_vhost }}"
+    nginx_skip_validation: true
+
+- name: >-
+    Flush handlers before starting {{ mcp_auth_proxy_service.service_name }}
+  ansible.builtin.meta: flush_handlers
+
+# mcp-auth-proxy units load optional EnvironmentFile=- without
+# ConditionPathExists, so Ansible gates startup on secrets_path.
+- name: >-
+    Enable and start proxy unit when secrets exist for
+    {{ mcp_auth_proxy_service.service_name }}
+  ansible.builtin.systemd_service:
+    name: "{{ mcp_auth_proxy_service.service_name }}"
+    enabled: true
+    state: >-
+      {{ 'started'
+         if (systemd_is_booted and (_mcp_auth_proxy_secrets_ready | bool))
+         else omit }}

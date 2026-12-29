@@ -19,6 +19,7 @@ from tests.ansible_test_helpers import (
     load_nginx_vhost_base_vars,
     load_yaml,
     load_yaml_list,
+    make_mcp_auth_proxy_probe_cases,
     make_nginx_preflight_probe_cases,
     normalize_when,
     parse_unit_sections,
@@ -271,6 +272,30 @@ class TestLoadNginxVhostBaseVars(unittest.TestCase):
         email_case = by_name["empty_certbot_email_rejected"]
         self.assertIs(email_case.overrides["demo_svc_certbot_enabled"], True)
         self.assertEqual(email_case.overrides["demo_svc_certbot_email"], "")
+
+    def test_make_mcp_auth_proxy_probe_cases_uses_prefix_and_port(
+        self,
+    ) -> None:
+        cases = make_mcp_auth_proxy_probe_cases("demo_mcp", http_port=8123)
+        self.assertEqual(len(cases), 16)
+        by_name = {case.name: case for case in cases}
+        passing = [case for case in cases if case.expect_pass]
+        failing = [case for case in cases if not case.expect_pass]
+        self.assertEqual(len(passing), 4)
+        self.assertEqual(len(failing), 12)
+        for case in cases:
+            self.assertTrue(
+                all(key.startswith("demo_mcp_") for key in case.overrides)
+            )
+        for case in failing:
+            self.assertTrue(case.expected_errors)
+            self.assertTrue(
+                any("demo_mcp_" in err for err in case.expected_errors)
+            )
+        self.assertEqual(
+            by_name["port_collision_rejected"].overrides,
+            {"demo_mcp_auth_proxy_port": 8123},
+        )
 
 
 class TestRoleInspectionHelpers(unittest.TestCase):

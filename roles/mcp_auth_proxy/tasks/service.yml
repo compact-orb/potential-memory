@@ -1,0 +1,16 @@
+---
+- name: Apply mcp-auth-proxy task for {{ mcp_auth_proxy_service.vhost_name }}
+  ansible.builtin.include_tasks: >-
+    {{ 'validate.yml'
+       if (mcp_auth_proxy_validate_only | default(false) | bool)
+       else 'apply.yml' }}
+  vars:
+    _mcp_p: "{{ mcp_auth_proxy_service.prefix }}"
+    _mcp_nginx_service_vhost:
+      prefix: "{{ _mcp_p }}"
+      vhost_name: "{{ mcp_auth_proxy_service.vhost_name }}"
+      upstream: >-
+        http://{{ lookup('ansible.builtin.vars', _mcp_p ~ '_auth_proxy_host')
+                  | pm_bracket_ipv6_host }}:{{
+          lookup('ansible.builtin.vars', _mcp_p ~ '_auth_proxy_port') }}
+      proxy_buffering: false

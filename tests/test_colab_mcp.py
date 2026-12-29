@@ -9,16 +9,45 @@ from pathlib import Path
 from tests.ansible_test_helpers import (
     ProbeCase,
     assert_disabled_role_skips,
+    assert_owner_group_mode,
+    find_task_by_dest,
     load_yaml,
     make_jinja_env,
+    make_mcp_auth_proxy_probe_cases,
     make_nginx_preflight_probe_cases,
     run_assertion_probe_batch,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROLE_DIR = REPO_ROOT / "roles" / "colab_mcp"
+PROXY_ROLE_DIR = REPO_ROOT / "roles" / "mcp_auth_proxy"
 DEFAULTS_PATH = ROLE_DIR / "defaults" / "main.yml"
 TEMPLATES_DIR = ROLE_DIR / "templates"
+PROXY_TEMPLATES_DIR = PROXY_ROLE_DIR / "templates"
+
+
+def _proxy_template_ctx(defaults: dict[str, object]) -> dict[str, object]:
+    return {
+        "mcp_auth_proxy_service": {
+            "prefix": "colab_mcp",
+            "vhost_name": "colab-mcp",
+            "env_path": "/etc/mcp-auth-proxy/colab-mcp.env",
+            "secrets_path": "/etc/mcp-auth-proxy/colab-mcp.secrets.env",
+            "service_name": "mcp-auth-proxy@colab-mcp.service",
+        },
+        "mcp_auth_proxy_domain": defaults["colab_mcp_domain"],
+        "mcp_auth_proxy_http_host": defaults["colab_mcp_http_host"],
+        "mcp_auth_proxy_http_port": defaults["colab_mcp_http_port"],
+        "mcp_auth_proxy_host": defaults["colab_mcp_auth_proxy_host"],
+        "mcp_auth_proxy_port": defaults["colab_mcp_auth_proxy_port"],
+        "mcp_auth_proxy_data_path": defaults["colab_mcp_auth_proxy_data_path"],
+        "mcp_auth_proxy_refresh_grace_period": defaults[
+            "colab_mcp_auth_proxy_refresh_grace_period"
+        ],
+        "mcp_auth_proxy_trusted_proxies": defaults[
+            "colab_mcp_auth_proxy_trusted_proxies"
+        ],
+    }
 
 
 class TestColabMcpRole(unittest.TestCase):
@@ -30,6 +59,7 @@ class TestColabMcpRole(unittest.TestCase):
         self.assertIs(defaults["colab_mcp_enabled"], False)
         self.assertEqual(defaults["colab_mcp_http_port"], 8003)
         self.assertEqual(defaults["colab_mcp_auth_proxy_port"], 8004)
+        self.assertNotIn("colab_mcp_http_path", defaults)
         self.assertEqual(defaults["colab_mcp_proxy_read_timeout"], "660s")
         self.assertIs(defaults["colab_mcp_proxy_buffering"], False)
         self.assertEqual(
@@ -57,6 +87,7 @@ class TestColabMcpRole(unittest.TestCase):
         ctx = dict(defaults)
         ctx["colab_mcp_domain"] = "https://colab.example.com"
         env = make_jinja_env(TEMPLATES_DIR)
+        proxy_jinja = make_jinja_env(PROXY_TEMPLATES_DIR)
 
         broker_env = env.get_template("colab-mcp.env.j2").render(ctx)
         self.assertIn("COLAB_MCP_HOST=127.0.0.1", broker_env)
@@ -66,9 +97,9 @@ class TestColabMcpRole(unittest.TestCase):
         self.assertNotIn("CLIENT_SECRET", broker_env)
         self.assertNotIn("PRIVATE_KEY", broker_env)
 
-        proxy_env = env.get_template(
-            "mcp-auth-proxy-colab-mcp.env.j2"
-        ).render(ctx)
+        proxy_env = proxy_jinja.get_template("mcp-auth-proxy.env.j2").render(
+            _proxy_template_ctx(ctx)
+        )
         self.assertIn("DATA_PATH=/var/lib/mcp-auth-proxy/colab-mcp", proxy_env)
         self.assertIn("EXTERNAL_URL=https://colab.example.com", proxy_env)
         self.assertIn("LISTEN=127.0.0.1:8004", proxy_env)
@@ -79,6 +110,7 @@ class TestColabMcpRole(unittest.TestCase):
         self.assertNotIn(
             "MCP_AUTH_PROXY_TARGET=http://127.0.0.1:8003/mcp", proxy_env
         )
+        self.assertNotIn("colab_mcp_http_path", proxy_env)
         self.assertIn("NO_AUTO_TLS=true", proxy_env)
         self.assertIn("REFRESH_TOKEN_GRACE_PERIOD=60s", proxy_env)
         self.assertIn("TRUSTED_PROXIES=127.0.0.1/32", proxy_env)
@@ -89,6 +121,7 @@ class TestColabMcpRole(unittest.TestCase):
         defaults = load_yaml(DEFAULTS_PATH)
         assert isinstance(defaults, dict)
         env = make_jinja_env(TEMPLATES_DIR)
+        proxy_jinja = make_jinja_env(PROXY_TEMPLATES_DIR)
 
         for v6_host in ("::1", "2001:db8::1"):
             ctx = dict(defaults)
@@ -103,9 +136,9 @@ class TestColabMcpRole(unittest.TestCase):
             self.assertIn(f"COLAB_MCP_HOST={v6_host}\n", broker_env)
             self.assertNotIn(f"COLAB_MCP_HOST=[{v6_host}]", broker_env)
 
-            proxy_env = env.get_template(
-                "mcp-auth-proxy-colab-mcp.env.j2"
-            ).render(ctx)
+            proxy_env = proxy_jinja.get_template(
+                "mcp-auth-proxy.env.j2"
+            ).render(_proxy_template_ctx(ctx))
             self.assertIn(f"LISTEN=[{v6_host}]:8004\n", proxy_env)
             self.assertIn(
                 f"MCP_AUTH_PROXY_TARGET=http://[{v6_host}]:8003\n",
@@ -115,8 +148,10 @@ class TestColabMcpRole(unittest.TestCase):
     def test_configure_contract_and_host_managed_secrets(self) -> None:
         tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(tasks, list)
+        proxy_apply_tasks = load_yaml(PROXY_ROLE_DIR / "tasks" / "apply.yml")
+        assert isinstance(proxy_apply_tasks, list)
 
-        for task in tasks:
+        for task in [*tasks, *proxy_apply_tasks]:
             if not isinstance(task, dict):
                 continue
             for mod in ("ansible.builtin.copy", "ansible.builtin.template"):
@@ -141,14 +176,13 @@ class TestColabMcpRole(unittest.TestCase):
         self.assertEqual(
             [t["ansible.builtin.include_role"] for _, t in includes],
             [
-                {"name": "nginx", "tasks_from": "service_vhost.yml"},
-                {"name": "nginx", "tasks_from": "base.yml"},
-                {"name": "nginx", "tasks_from": "service_vhost.yml"},
+                {"name": "mcp_auth_proxy", "tasks_from": "service.yml"},
+                {"name": "mcp_auth_proxy", "tasks_from": "service.yml"},
             ],
         )
         preflight_idx, preflight_include = includes[0]
         self.assertIs(
-            preflight_include["vars"].get("nginx_service_validate_only"),
+            preflight_include["vars"].get("mcp_auth_proxy_validate_only"),
             True,
         )
         first_mutating_idx = next(
@@ -165,25 +199,57 @@ class TestColabMcpRole(unittest.TestCase):
             )
         )
         self.assertLess(preflight_idx, first_mutating_idx)
-        _, vhost_include = includes[2]
-        vhost_vars = vhost_include["vars"]
-        self.assertIs(vhost_vars.get("nginx_skip_validation"), True)
+
+        _, apply_include = includes[1]
+        apply_vars = apply_include["vars"]
+        self.assertIs(apply_vars.get("mcp_auth_proxy_skip_validation"), True)
         self.assertEqual(
-            preflight_include["vars"]["nginx_service_vhost"],
-            vhost_vars["nginx_service_vhost"],
+            preflight_include["vars"]["mcp_auth_proxy_service"],
+            apply_vars["mcp_auth_proxy_service"],
         )
-        service_vhost = vhost_vars["nginx_service_vhost"]
-        self.assertEqual(service_vhost["prefix"], "colab_mcp")
-        self.assertEqual(service_vhost["vhost_name"], "colab-mcp")
-        self.assertIn(
-            "colab_mcp_auth_proxy_port", service_vhost["upstream"]
+        proxy_service = apply_vars["mcp_auth_proxy_service"]
+        self.assertEqual(proxy_service["prefix"], "colab_mcp")
+        self.assertEqual(proxy_service["vhost_name"], "colab-mcp")
+        self.assertEqual(
+            proxy_service["env_path"], "/etc/mcp-auth-proxy/colab-mcp.env"
         )
-        self.assertNotIn("colab_mcp_http_port", service_vhost["upstream"])
+        self.assertEqual(
+            proxy_service["secrets_path"],
+            "/etc/mcp-auth-proxy/colab-mcp.secrets.env",
+        )
+        self.assertEqual(
+            proxy_service["service_name"], "mcp-auth-proxy@colab-mcp.service"
+        )
+        for redundant_key in (
+            "proxy_buffering",
+            "proxy_read_timeout",
+            "extra_location_config",
+        ):
+            self.assertNotIn(redundant_key, proxy_service)
+
         configure_text = (ROLE_DIR / "tasks" / "configure.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("&colab_mcp_nginx_vhost", configure_text)
-        self.assertIn("*colab_mcp_nginx_vhost", configure_text)
+        self.assertIn("&colab_mcp_auth_proxy", configure_text)
+        self.assertIn("*colab_mcp_auth_proxy", configure_text)
+        self.assertNotIn("colab_mcp_http_path", configure_text)
+        self.assertNotIn("pm_nginx_proxy_read_timeout", configure_text)
+        self.assertNotIn("pm_list_of('string')", configure_text)
+
+        dir_task = find_task_by_dest(
+            tasks, "/etc/colab-mcp", module="ansible.builtin.file"
+        )
+        dir_cfg = dir_task["ansible.builtin.file"]
+        assert isinstance(dir_cfg, dict)
+        assert_owner_group_mode(self, dir_cfg, mode="0700")
+        proxy_dir_task = find_task_by_dest(
+            proxy_apply_tasks,
+            "/etc/mcp-auth-proxy",
+            module="ansible.builtin.file",
+        )
+        proxy_dir_cfg = proxy_dir_task["ansible.builtin.file"]
+        assert isinstance(proxy_dir_cfg, dict)
+        assert_owner_group_mode(self, proxy_dir_cfg, mode="0750")
 
         svcs = {
             t["ansible.builtin.systemd_service"]["name"]: t[
@@ -196,15 +262,19 @@ class TestColabMcpRole(unittest.TestCase):
         self.assertIn(
             "_colab_mcp_adc_ready", str(svcs["colab-mcp.service"])
         )
-        self.assertIn(
-            "_colab_mcp_auth_proxy_secrets_ready",
-            str(svcs["mcp-auth-proxy@colab-mcp.service"]),
-        )
+        proxy_svcs = [
+            t["ansible.builtin.systemd_service"]
+            for t in proxy_apply_tasks
+            if isinstance(t, dict)
+            and "ansible.builtin.systemd_service" in t
+        ]
+        self.assertEqual(len(proxy_svcs), 1)
+        self.assertIn("_mcp_auth_proxy_secrets_ready", str(proxy_svcs[0]))
 
     def test_configure_assertions(self) -> None:
         tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(tasks, list)
-        preflight_tasks = [tasks[0], tasks[1]]
+        preflight_tasks = [tasks[0]]
         raw_defaults = load_yaml(DEFAULTS_PATH)
         assert isinstance(raw_defaults, dict)
         base_vars = dict(raw_defaults)
@@ -218,18 +288,18 @@ class TestColabMcpRole(unittest.TestCase):
         cases = (
             ProbeCase("valid_defaults", {}, expect_pass=True),
             ProbeCase(
-                "valid_ipv6_loopback_hosts",
-                {
-                    "colab_mcp_http_host": "::1",
-                    "colab_mcp_auth_proxy_host": "::1",
-                },
+                "empty_proxy_read_timeout_accepted",
+                {"colab_mcp_proxy_read_timeout": ""},
                 expect_pass=True,
             ),
             ProbeCase(
                 "bad_proxy_read_timeout_rejected",
                 {"colab_mcp_proxy_read_timeout": "not-a-duration"},
                 expect_pass=False,
-                expected_errors=("Invalid colab_mcp_proxy_read_timeout",),
+                expected_errors=(
+                    "Invalid colab_mcp_proxy_read_timeout",
+                    "must be empty or match",
+                ),
             ),
             ProbeCase(
                 "bad_extra_location_config_rejected",
@@ -237,16 +307,7 @@ class TestColabMcpRole(unittest.TestCase):
                 expect_pass=False,
                 expected_errors=("Invalid colab_mcp_extra_location_config",),
             ),
-            ProbeCase(
-                "port_collision_rejected",
-                {"colab_mcp_auth_proxy_port": 8003},
-                expect_pass=False,
-            ),
-            ProbeCase(
-                "domain_with_subpath_rejected",
-                {"colab_mcp_domain": "https://colab.example.com/sub"},
-                expect_pass=False,
-            ),
+            *make_mcp_auth_proxy_probe_cases("colab_mcp", http_port=8003),
             *make_nginx_preflight_probe_cases("colab_mcp"),
         )
         run_assertion_probe_batch(
@@ -259,7 +320,12 @@ class TestColabMcpRole(unittest.TestCase):
     def test_rendered_nginx_vhost_timeouts_and_request_id(self) -> None:
         cfg_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
         assert isinstance(cfg_tasks, list)
-        preflight_task = cfg_tasks[1]
+        preflight_task = cfg_tasks[0]
+        proxy_service_tasks = load_yaml(
+            PROXY_ROLE_DIR / "tasks" / "service.yml"
+        )
+        assert isinstance(proxy_service_tasks, list)
+        proxy_service_vars = proxy_service_tasks[0]["vars"]
         service_vhost_tasks = load_yaml(
             REPO_ROOT / "roles" / "nginx" / "tasks" / "service_vhost.yml"
         )
@@ -289,15 +355,19 @@ class TestColabMcpRole(unittest.TestCase):
             {
                 "name": "Verify rendered vhost directives",
                 "vars": {
-                    "nginx_service_vhost": preflight_task["vars"][
-                        "nginx_service_vhost"
+                    "mcp_auth_proxy_service": preflight_task["vars"][
+                        "mcp_auth_proxy_service"
+                    ],
+                    "_mcp_p": proxy_service_vars["_mcp_p"],
+                    "nginx_service_vhost": proxy_service_vars[
+                        "_mcp_nginx_service_vhost"
                     ],
                     "nginx_vhost": vhost_expr,
                 },
                 "ansible.builtin.assert": {
                     "that": [
                         "(hostvars[inventory_hostname].keys() "
-                        "| select('match', '^_nginx_') "
+                        "| select('match', '^_(nginx|mcp_auth_proxy)_') "
                         "| list | length) == 0",
                         "expected_upstream_server in "
                         f"lookup('ansible.builtin.template', {vhost_tmpl!r})",
