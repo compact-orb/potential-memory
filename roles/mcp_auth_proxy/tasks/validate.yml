@@ -1,12 +1,4 @@
 ---
-- name: Assert mcp_auth_proxy_service is a mapping
-  ansible.builtin.assert:
-    that:
-      - mcp_auth_proxy_service is defined
-      - mcp_auth_proxy_service is mapping
-    fail_msg: >-
-      Invalid mcp_auth_proxy_service: must be a mapping of proxy parameters.
-
 - name: Validate mcp-auth-proxy configuration variables for {{ _mcp_p }}
   ansible.builtin.assert:
     that:
@@ -56,7 +48,7 @@
            is pm_abs_path(allow_trailing_slash=false) }}
       fail_msg: >-
         Invalid {{ _mcp_p }}_auth_proxy_data_path: must be an absolute path
-        without '..' or a trailing '/'.
+        ([A-Za-z0-9._/-]+) without '..' or a trailing '/'.
     - name: "{{ _mcp_p }}_auth_proxy_refresh_grace_period"
       ok: >-
         {{ lookup(

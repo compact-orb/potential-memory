@@ -257,9 +257,9 @@ the opt-in service roles rather than listed as top-level roles):
     role (`roles/nginx/{tasks/base.yml,tasks/service_vhost.yml}` with catch-all
     `default_server` rejection and per-service `/etc/nginx/conf.d/*.conf`
     vhosts shared with `gcm-control`, `mail-mcp`, and `colab-mcp`), and
-    installs daily
-    encrypted SQLite-to-S3 backups via `vaultwarden-backup.timer` (configured
-    via `/etc/vaultwarden/backup.env`, `root:root`, `0600`).
+    installs daily encrypted SQLite-to-S3 backups via
+    `vaultwarden-backup.timer` (configured via `/etc/vaultwarden/backup.env`,
+    `root:root`, `0600`).
 12. **`gcm_control`**: Opt-in (`gcm_control_enabled: false` by default).
     Renders non-secret `/etc/gcm-control/config.env` (`root:root`, `0600`),
     adds `nginx` to the `gcm-control` group (`Restart nginx`), proxies `/v1/`
@@ -274,10 +274,12 @@ the opt-in service roles rather than listed as top-level roles):
     starts each unit only when its host-managed secret file exists
     (`/etc/mail-mcp/config.toml` or `/etc/mcp-auth-proxy/secrets.env`).
 14. **`colab_mcp`**: Opt-in (`colab_mcp_enabled: false` by default). Renders
-    non-secret `/etc/colab-mcp/colab-mcp.env` (`127.0.0.1:8003`) and
+    non-secret `/etc/colab-mcp.env` (`127.0.0.1:8003`, isolated from
+    `/etc/colab-mcp` for `LoadCredential=`) and
     `/etc/mcp-auth-proxy/colab-mcp.env` (`127.0.0.1:8004` targeting
     `http://127.0.0.1:8003` without `/mcp`), proxies NGINX to
-    `127.0.0.1:8004` with SSE buffering disabled, `660s` timeout, and
+    `127.0.0.1:8004` with SSE buffering disabled, `1M` body limit, `720s`
+    timeout (60s margin over `colab-mcp`'s 660s broker timeout), and
     `X-Request-ID`, and starts each unit only when its host-managed secret file
     exists (`/etc/colab-mcp/colab_adc.json` or
     `/etc/mcp-auth-proxy/colab-mcp.secrets.env`).
@@ -295,9 +297,8 @@ share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
   and `nftables` port-443 firewall (`nginx-edge-firewall.service`).
 - `tasks_from: service_vhost.yml` is the entrypoint used by opt-in service
   roles (`vaultwarden`, `gcm_control`, `mail_mcp`, and `colab_mcp`). It accepts
-  a required
-  `nginx_service_vhost` mapping (`prefix`, `vhost_name`, `upstream`, plus
-  optional per-service defaults for any per-vhost option key derived from
+  a required `nginx_service_vhost` mapping (`prefix`, `vhost_name`, `upstream`,
+  plus optional per-service defaults for any per-vhost option key derived from
   `roles/nginx/defaults/main.yml` via `pm_nginx_vhost_option_keys`) and
   optional invocation-scoped control flags: `nginx_service_validate_only`
   (default `false`; dispatches to `validate_vhost.yml` instead of `vhost.yml`
@@ -337,13 +338,13 @@ share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
   `nginx_vhost` dict (supplied by `service_vhost.yml` or directly by callers)
   and applies canonical per-vhost defaults via `pm_normalize_nginx_vhost`.
 - Host-wide shared defaults: `vaultwarden`, `gcm_control`, `mail_mcp`, and
-  `colab_mcp` omit
-  the six shared NGINX/Certbot defaults (`nginx_certbot_email`,
-  `nginx_certbot_enabled`, `nginx_certbot_webroot`, `nginx_allow_edge_only`,
-  `nginx_trusted_proxies`, and `nginx_real_ip_header`) from their role
-  defaults. Operators can set these once in `/etc/ansible/local-vars.yml` and
-  override them per service via `<prefix>_<opt>` (for example,
-  `vaultwarden_certbot_email` or `gcm_control_allow_edge_only`).
+  `colab_mcp` omit the six shared NGINX/Certbot defaults
+  (`nginx_certbot_email`, `nginx_certbot_enabled`, `nginx_certbot_webroot`,
+  `nginx_allow_edge_only`, `nginx_trusted_proxies`, and
+  `nginx_real_ip_header`) from their role defaults. Operators can set these
+  once in `/etc/ansible/local-vars.yml` and override them per service via
+  `<prefix>_<opt>` (for example, `vaultwarden_certbot_email` or
+  `gcm_control_allow_edge_only`).
 - Required keys in `nginx_vhost` for direct `vhost.yml` / `validate_vhost.yml`
   calls: `nginx_vhost_name`, `nginx_cert_domain`, `nginx_server_names`,
   `nginx_upstream`, and `nginx_certbot_email` (when
@@ -352,7 +353,7 @@ share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
   `nginx_proxy_buffering` (default `true`; set `false` for SSE services like
   `mail-mcp` and `colab-mcp`, which also sets `gzip off;` and raises
   `proxy_read_timeout`/`proxy_send_timeout` to `3600s` unless overridden, such
-  as `colab-mcp`'s `660s`),
+  as `colab-mcp`'s `720s` with a 60s margin over the 660s broker timeout),
   `nginx_proxy_request_buffering` (default `true`; set `false` for
   large/streaming uploads), `nginx_proxy_read_timeout`,
   `nginx_client_max_body_size`, `nginx_trusted_proxies`,
@@ -384,6 +385,37 @@ share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
   on each invocation and set to `true` when ACME bootstrap starts or restarts
   NGINX, so callers like `roles/gcm_control/tasks/configure.yml` can skip a
   duplicate `Restart nginx` handler.
+
+### Shared `mcp_auth_proxy` Helper Role
+
+MCP service roles (`mail_mcp` and `colab_mcp`) share `roles/mcp_auth_proxy/` to
+validate and configure `mcp-auth-proxy` units and their NGINX virtual hosts:
+
+- `tasks_from: service.yml` is the single entrypoint. It validates upfront that
+  `mcp_auth_proxy_service` is a mapping containing all five required non-empty
+  string keys before dispatching to `validate.yml` or `apply.yml`:
+  - `prefix`: caller variable prefix (e.g. `mail_mcp`, `colab_mcp`).
+  - `vhost_name`: unique NGINX vhost slug for `/etc/nginx/conf.d/<name>.conf`.
+  - `env_path`: rendered non-secret env file path under `/etc/mcp-auth-proxy/`.
+  - `secrets_path`: host-managed secrets file path gating service startup.
+  - `service_name`: systemd unit name (e.g. `mcp-auth-proxy@colab-mcp.service`).
+- Optional invocation-scoped control flags:
+  - `mcp_auth_proxy_validate_only` (default `false`): runs `validate.yml` only
+    for fail-fast preflight checks before any host mutation.
+  - `mcp_auth_proxy_skip_validation` (default `false`): skips repeating
+    `validate.yml` inside `apply.yml` after a preflight pass.
+- Expected caller variables (resolved via `<prefix>_*`):
+  `<prefix>_domain`, `<prefix>_http_host`, `<prefix>_http_port`,
+  `<prefix>_auth_proxy_host`, `<prefix>_auth_proxy_port`,
+  `<prefix>_auth_proxy_data_path`, `<prefix>_auth_proxy_refresh_grace_period`,
+  and `<prefix>_auth_proxy_trusted_proxies`.
+- Delegated NGINX vhost behavior: `service.yml` constructs a task-scoped
+  `nginx_service_vhost` targeting `http://<auth_proxy_host>:<auth_proxy_port>`
+  (IPv6 hosts bracketed) with `proxy_buffering: false` and delegates preflight
+  and rendering to `roles/nginx/tasks/base.yml` and `service_vhost.yml`.
+- Handler flushing: `apply.yml` runs `meta: flush_handlers` before enabling and
+  starting the proxy unit so a subsequent MCP role cannot overwrite shared
+  `_mcp_auth_proxy_*` host facts before the first service restarts.
 
 ### Opt-in Vaultwarden Configuration (No Secrets in Git)
 
@@ -533,7 +565,7 @@ Host-managed files (`root:root`, `0600`, never written by Ansible):
   `mail-mcp.service` (`--config %d/config.toml`). The unit skips starting via
   `ConditionPathExists` and Ansible checks existence before starting it.
 - `/etc/mcp-auth-proxy/secrets.env`: Must contain `PASSWORD_HASH=<bcrypt>`
-  (loaded via `EnvironmentFile=`, never on argv). Ansible starts
+  (loaded via optional `EnvironmentFile=-`, never on argv). Ansible starts
   `mcp-auth-proxy.service` only when this file exists.
 
 ### Opt-in `colab-mcp` + `mcp-auth-proxy@colab-mcp` Configuration (No Secrets in Git)
@@ -551,8 +583,9 @@ colab_mcp_allow_edge_only: false
 
 `colab_mcp_domain` must be an `https://` origin URL without a path (required by
 `mcp-auth-proxy` `EXTERNAL_URL`). NGINX proxies only to
-`mcp-auth-proxy@colab-mcp` (`127.0.0.1:8004`) with SSE buffering disabled,
-`660s` read/send timeouts, and `X-Request-ID`, never directly to `colab-mcp`
+`mcp-auth-proxy@colab-mcp` (`127.0.0.1:8004`) with SSE buffering disabled, `1M`
+body limit, `720s` read/send timeouts (60s margin over `colab-mcp`'s 660s
+broker timeout), and `X-Request-ID`, never directly to `colab-mcp`
 (`127.0.0.1:8003`). `MCP_AUTH_PROXY_TARGET` omits `/mcp` because
 `mcp-auth-proxy` joins request paths onto the target URL and `colab-mcp` serves
 `/mcp` directly. `colab_mcp_auth_proxy_trusted_proxies` defaults to
