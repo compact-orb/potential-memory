@@ -47,6 +47,7 @@
     - vaultwarden
     - gcm_control
     - mail_mcp
+    - colab_mcp
 
   handlers:
     - name: Reload systemd manager

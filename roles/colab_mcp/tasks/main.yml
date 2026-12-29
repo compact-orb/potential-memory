@@ -1,0 +1,4 @@
+---
+- name: Configure colab-mcp, mcp-auth-proxy@colab-mcp, and NGINX proxy
+  ansible.builtin.include_tasks: configure.yml
+  when: colab_mcp_enabled | bool

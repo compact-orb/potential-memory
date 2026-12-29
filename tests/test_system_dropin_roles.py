@@ -113,6 +113,7 @@ ROLE_TEST_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "apparmor": ("test_apparmor.py",),
     "bootloader": ("test_update_bootloader.py",),
+    "colab_mcp": ("test_colab_mcp.py",),
     "gcm_control": ("test_gcm_control.py",),
     "logind": ("test_system_dropin_roles.py",),
     "mail_mcp": ("test_mail_mcp.py",),
