@@ -50,11 +50,28 @@ class TestPmValidators(unittest.TestCase):
             self.assertTrue(callable(fn), msg=f"{name} must be callable")
 
     def test_validators_share_plugin_utils_identity(self) -> None:
-        self.assertIs(pv.is_ipv4, pm_validation.is_ipv4)
-        self.assertIs(pv.is_ipv6, pm_validation.is_ipv6)
-        self.assertIs(pv.is_hostname, pm_validation.is_hostname)
-        self.assertIs(pv.is_port, pm_validation.is_port)
-        self.assertIs(pv.is_abs_path, pm_validation.is_abs_path)
+        shared_names = (
+            "is_ipv4",
+            "is_ipv6",
+            "is_ip_or_cidr",
+            "is_hostname",
+            "is_port",
+            "is_abs_path",
+            "is_certbot_email",
+            "is_subpath",
+            "is_nginx_location_path",
+            "is_nginx_vhost_name",
+            "is_nginx_client_max_body_size",
+            "is_nginx_real_ip_header",
+            "is_nginx_proxy_read_timeout",
+            "is_nginx_upstream_keepalive",
+            "is_sequence",
+        )
+        for name in shared_names:
+            with self.subTest(validator=name):
+                self.assertIs(
+                    getattr(pv, name), getattr(pm_validation, name)
+                )
         self.assertIs(pm_upstream.is_ipv6, pm_validation.is_ipv6)
         self.assertIs(pm_upstream.is_hostname, pm_validation.is_hostname)
         self.assertIs(pm_upstream.is_port, pm_validation.is_port)
