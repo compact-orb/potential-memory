@@ -100,7 +100,7 @@ class TestColabMcpRole(unittest.TestCase):
         proxy_env = proxy_jinja.get_template("mcp-auth-proxy.env.j2").render(
             _proxy_template_ctx(ctx)
         )
-        self.assertIn("DATA_PATH=/var/lib/mcp-auth-proxy/colab-mcp", proxy_env)
+        self.assertIn("DATA_PATH=/var/lib/mcp-auth-proxy-colab-mcp", proxy_env)
         self.assertIn("EXTERNAL_URL=https://colab.example.com", proxy_env)
         self.assertIn("LISTEN=127.0.0.1:8004", proxy_env)
         # Critical v2.11.5 contract: NO /mcp suffix on target URL.

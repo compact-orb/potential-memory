@@ -16,7 +16,7 @@ colab_mcp_extra_location_config:
   - "proxy_set_header X-Request-ID $request_id;"
 colab_mcp_auth_proxy_host: "127.0.0.1"
 colab_mcp_auth_proxy_port: 8004
-colab_mcp_auth_proxy_data_path: /var/lib/mcp-auth-proxy/colab-mcp
+colab_mcp_auth_proxy_data_path: /var/lib/mcp-auth-proxy-colab-mcp
 colab_mcp_auth_proxy_refresh_grace_period: 60s
 colab_mcp_auth_proxy_trusted_proxies:
   - "127.0.0.1/32"
