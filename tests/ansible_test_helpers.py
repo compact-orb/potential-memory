@@ -346,6 +346,133 @@ def make_nginx_preflight_probe_cases(prefix: str) -> tuple[ProbeCase, ...]:
     )
 
 
+def make_mcp_auth_proxy_probe_cases(
+    prefix: str,
+    *,
+    http_port: int,
+) -> tuple[ProbeCase, ...]:
+    """Return shared mcp-auth-proxy preflight ProbeCases for a role prefix."""
+    return (
+        ProbeCase(
+            "valid_zero_grace_period",
+            {f"{prefix}_auth_proxy_refresh_grace_period": "0"},
+            expect_pass=True,
+        ),
+        ProbeCase(
+            "valid_compound_grace_period",
+            {f"{prefix}_auth_proxy_refresh_grace_period": "1m30s"},
+            expect_pass=True,
+        ),
+        ProbeCase(
+            "valid_fractional_grace_period",
+            {f"{prefix}_auth_proxy_refresh_grace_period": "0.5h"},
+            expect_pass=True,
+        ),
+        ProbeCase(
+            "valid_ipv6_loopback_hosts",
+            {
+                f"{prefix}_http_host": "::1",
+                f"{prefix}_auth_proxy_host": "::1",
+            },
+            expect_pass=True,
+        ),
+        ProbeCase(
+            "bracketed_http_host_rejected",
+            {f"{prefix}_http_host": "[::1]"},
+            expect_pass=False,
+            expected_errors=(
+                f"Invalid {prefix}_http_host",
+                "without brackets or port",
+            ),
+        ),
+        ProbeCase(
+            "bracketed_auth_proxy_host_rejected",
+            {f"{prefix}_auth_proxy_host": "[2001:db8::1]"},
+            expect_pass=False,
+            expected_errors=(
+                f"Invalid {prefix}_auth_proxy_host",
+                "without brackets or port",
+            ),
+        ),
+        ProbeCase(
+            "bool_http_port_rejected",
+            {f"{prefix}_http_port": True},
+            expect_pass=False,
+            expected_errors=(f"Invalid {prefix}_http_port",),
+        ),
+        ProbeCase(
+            "bool_auth_proxy_port_rejected",
+            {f"{prefix}_auth_proxy_port": False},
+            expect_pass=False,
+            expected_errors=(f"Invalid {prefix}_auth_proxy_port",),
+        ),
+        ProbeCase(
+            "domain_with_subpath_rejected",
+            {f"{prefix}_domain": "https://example.com/sub"},
+            expect_pass=False,
+            expected_errors=(f"Invalid {prefix}_domain",),
+        ),
+        ProbeCase(
+            "port_collision_rejected",
+            {f"{prefix}_auth_proxy_port": http_port},
+            expect_pass=False,
+            expected_errors=(f"Invalid {prefix}_auth_proxy_port",),
+        ),
+        ProbeCase(
+            "negative_grace_period_rejected",
+            {f"{prefix}_auth_proxy_refresh_grace_period": "-5s"},
+            expect_pass=False,
+            expected_errors=(
+                f"Invalid {prefix}_auth_proxy_refresh_grace_period",
+            ),
+        ),
+        ProbeCase(
+            "empty_grace_period_rejected",
+            {f"{prefix}_auth_proxy_refresh_grace_period": ""},
+            expect_pass=False,
+            expected_errors=(
+                f"Invalid {prefix}_auth_proxy_refresh_grace_period",
+            ),
+        ),
+        ProbeCase(
+            "non_string_grace_period_rejected",
+            {f"{prefix}_auth_proxy_refresh_grace_period": 60},
+            expect_pass=False,
+            expected_errors=(
+                f"Invalid {prefix}_auth_proxy_refresh_grace_period",
+            ),
+        ),
+        ProbeCase(
+            "trusted_proxy_without_cidr_rejected",
+            {f"{prefix}_auth_proxy_trusted_proxies": ["127.0.0.1"]},
+            expect_pass=False,
+            expected_errors=(
+                f"Invalid {prefix}_auth_proxy_trusted_proxies",
+            ),
+        ),
+        ProbeCase(
+            "trusted_proxy_mapping_rejected",
+            {f"{prefix}_auth_proxy_trusted_proxies": {"a": "127.0.0.1/32"}},
+            expect_pass=False,
+            expected_errors=(
+                f"Invalid {prefix}_auth_proxy_trusted_proxies",
+            ),
+        ),
+        ProbeCase(
+            "trusted_proxy_invalid_cidr_rejected",
+            {
+                f"{prefix}_auth_proxy_trusted_proxies": [
+                    "999.999.999.999/999"
+                ]
+            },
+            expect_pass=False,
+            expected_errors=(
+                f"Invalid {prefix}_auth_proxy_trusted_proxies",
+            ),
+        ),
+    )
+
+
 def assert_disabled_role_skips(
     test_case: unittest.TestCase,
     role_dir: Path,

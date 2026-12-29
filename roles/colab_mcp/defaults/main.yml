@@ -10,7 +10,6 @@ colab_mcp_origin_domain: ""
 colab_mcp_client_max_body_size: 25M
 colab_mcp_http_host: "127.0.0.1"
 colab_mcp_http_port: 8003
-colab_mcp_http_path: /mcp
 colab_mcp_proxy_buffering: false
 colab_mcp_proxy_read_timeout: 660s
 colab_mcp_extra_location_config:
