@@ -16,7 +16,9 @@ _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
 
-from plugin_utils.pm_upstream import parse_nginx_upstream  # noqa: E402
+from plugin_utils.pm_upstream import (  # noqa: E402
+    parse_nginx_upstream as parse_nginx_upstream,
+)
 from plugin_utils.pm_validation import (  # noqa: E402
     is_abs_path,
     is_certbot_email,

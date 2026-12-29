@@ -15,27 +15,19 @@ _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
 
-from plugin_utils.pm_upstream import parse_nginx_upstream  # noqa: E402
 from plugin_utils.pm_validation import (  # noqa: E402
     ASCII_DIGITS_RE as _ASCII_DIGITS_RE,
     HOSTNAME_RE as _HOSTNAME_RE,
-    is_abs_path,
-    is_certbot_email,
-    is_hostname,
-    is_ip_or_cidr,
-    is_ipv6,
-    is_nginx_client_max_body_size,
-    is_nginx_location_path,
-    is_nginx_proxy_read_timeout,
-    is_nginx_real_ip_header,
-    is_nginx_upstream_keepalive,
-    is_nginx_vhost_name,
-    is_port,
-    is_sequence,
+    is_abs_path as is_abs_path,
+    is_certbot_email as is_certbot_email,
+    is_hostname as is_hostname,
+    is_ip_or_cidr as is_ip_or_cidr,
+    is_ipv6 as is_ipv6,
+    is_port as is_port,
+    is_sequence as is_sequence,
     is_sequence_of,
-    is_subpath,
+    is_subpath as is_subpath,
 )
-from plugin_utils.pm_validation import is_ipv4  # noqa: E402, F401
 
 _DNS_PORT_RE = re.compile(r"\A[1-9][0-9]{0,4}\Z", re.ASCII)
 _ENV_KEY_RE = re.compile(r"\A[A-Z_][A-Z0-9_]*\Z", re.ASCII)
@@ -105,15 +97,6 @@ def is_https_url(value: object, origin_only: bool = False) -> bool:
 def is_https_origin_url(value: object) -> bool:
     """Return True if *value* is an https:// origin URL without path/query."""
     return is_https_url(value, origin_only=True)
-
-
-def is_nginx_upstream(value: object) -> bool:
-    """Return True for valid http://, https://, or http://unix: upstreams."""
-    try:
-        parse_nginx_upstream(value)
-    except ValueError:
-        return False
-    return True
 
 
 def is_go_duration(value: object) -> bool:
@@ -222,17 +205,10 @@ class TestModule:
             "pm_certbot_email": is_certbot_email,
             "pm_https_url": is_https_url,
             "pm_https_origin_url": is_https_origin_url,
-            "pm_nginx_upstream": is_nginx_upstream,
             "pm_go_duration": is_go_duration,
             "pm_gcm_dns_upstream": is_gcm_dns_upstream,
             "pm_gcm_dns_domain": is_gcm_dns_domain,
             "pm_subpath": is_subpath,
-            "pm_nginx_location_path": is_nginx_location_path,
-            "pm_nginx_vhost_name": is_nginx_vhost_name,
-            "pm_nginx_client_max_body_size": is_nginx_client_max_body_size,
-            "pm_nginx_real_ip_header": is_nginx_real_ip_header,
-            "pm_nginx_proxy_read_timeout": is_nginx_proxy_read_timeout,
-            "pm_nginx_upstream_keepalive": is_nginx_upstream_keepalive,
             "pm_env_map": is_env_map,
             "pm_http_redirect_code": is_http_redirect_code,
             "pm_sequence": is_sequence,

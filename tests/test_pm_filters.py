@@ -274,6 +274,20 @@ class TestPmFilters(unittest.TestCase):
         self.assertEqual(parsed_v6_port["path"], "/v1")
         self.assertEqual(parsed_v6_port["base"], "https://[2001:db8::1]:8443")
 
+        parsed_dotted = pf.parse_nginx_upstream(
+            "http://127.0.0.1:8000/v1.0/api",
+            vhost_name="dotted-app",
+            keepalive=0,
+        )
+        self.assertEqual(parsed_dotted["path"], "/v1.0/api")
+
+        parsed_double_dot_name = pf.parse_nginx_upstream(
+            "https://backend.internal/a..b",
+            vhost_name="dotted-app",
+            keepalive=0,
+        )
+        self.assertEqual(parsed_double_dot_name["path"], "/a..b")
+
     def test_parse_nginx_upstream_unix_socket(self) -> None:
         parsed_ka = pf.parse_nginx_upstream(
             "http://unix:/run/gcm-control/control.sock",
@@ -336,6 +350,12 @@ class TestPmFilters(unittest.TestCase):
             "http://999.999.999.999:8000",
             "http://-bad.example.com:8000",
             "http://127.0.0.1:8000/bad;path",
+            "http://127.0.0.1:8000/a/../b",
+            "https://example.com/../secret",
+            "http://127.0.0.1:8000/..",
+            "http://127.0.0.1:8000/../",
+            "https://[2001:db8::1]:8443/a/../b",
+            "http://[::1]:8000/..",
             "http://unix:relative.sock",
             "http://unix:/run/../bad.sock",
             "http://unix:/run/dir/",

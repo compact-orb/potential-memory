@@ -29,17 +29,10 @@ class TestPmValidators(unittest.TestCase):
             "pm_certbot_email",
             "pm_https_url",
             "pm_https_origin_url",
-            "pm_nginx_upstream",
             "pm_go_duration",
             "pm_gcm_dns_upstream",
             "pm_gcm_dns_domain",
             "pm_subpath",
-            "pm_nginx_location_path",
-            "pm_nginx_vhost_name",
-            "pm_nginx_client_max_body_size",
-            "pm_nginx_real_ip_header",
-            "pm_nginx_proxy_read_timeout",
-            "pm_nginx_upstream_keepalive",
             "pm_env_map",
             "pm_http_redirect_code",
             "pm_sequence",
@@ -51,7 +44,6 @@ class TestPmValidators(unittest.TestCase):
 
     def test_validators_share_plugin_utils_identity(self) -> None:
         shared_names = (
-            "is_ipv4",
             "is_ipv6",
             "is_ip_or_cidr",
             "is_hostname",
@@ -59,12 +51,6 @@ class TestPmValidators(unittest.TestCase):
             "is_abs_path",
             "is_certbot_email",
             "is_subpath",
-            "is_nginx_location_path",
-            "is_nginx_vhost_name",
-            "is_nginx_client_max_body_size",
-            "is_nginx_real_ip_header",
-            "is_nginx_proxy_read_timeout",
-            "is_nginx_upstream_keepalive",
             "is_sequence",
         )
         for name in shared_names:
@@ -100,8 +86,8 @@ class TestPmValidators(unittest.TestCase):
             "assert sys.path[-1] == repo_root, sys.path\n"
             "tests = mod.TestModule().tests()\n"
             "assert mod.is_hostname('example.com') is True\n"
-            "assert tests['pm_nginx_upstream']('http://127.0.0.1:8000')\n"
-            "assert not mod.is_nginx_upstream('http://127.0.0.1:000080')\n"
+            "assert tests['pm_https_url']('https://example.com') is True\n"
+            "assert not mod.is_https_url('http://example.com')\n"
         )
         res = subprocess.run(
             [sys.executable, "-c", script],
@@ -346,57 +332,6 @@ class TestPmValidators(unittest.TestCase):
                 self.assertFalse(pv.is_https_url(bad))
                 self.assertFalse(pv.is_https_origin_url(bad))
 
-    def test_is_nginx_upstream(self) -> None:
-        valid = (
-            "http://127.0.0.1:8000",
-            "http://127.0.0.1:9000/mcp",
-            "https://backend.internal",
-            "https://backend.internal:8443/api",
-            "http://[::1]:8000",
-            "http://[::]:8000",
-            "http://[2001:db8::]:8000",
-            "http://[2001:db8::1]:8000",
-            "http://[::ffff:127.0.0.1]:8000/mcp",
-            "https://[2001:db8::1]",
-            "https://[2001:db8::1]:8443/api",
-            "http://unix:/run/gcm-control/control.sock",
-        )
-        for val in valid:
-            with self.subTest(valid=val):
-                self.assertTrue(pv.is_nginx_upstream(val))
-
-        invalid: tuple[object, ...] = (
-            "",
-            None,
-            123,
-            "no-scheme",
-            "ftp://127.0.0.1:21",
-            "http://",
-            "http://2001:db8::1:8000",
-            "http://::1:8000",
-            "http://2001:db8::1",
-            "https://::1",
-            "http://[::1",
-            "http://[::1]foo",
-            "http://[]",
-            "http://[2001:db8:::1]:8000",
-            "http://[2001:db8::1::2]:8000",
-            "http://[127.0.0.1]:8000",
-            "http://[fe80::1%eth0]:8000",
-            "http://[::1]:0",
-            "http://[::1]:65536",
-            "http://127.0.0.1:0",
-            "http://127.0.0.1:65536",
-            "http://999.999.999.999:8000",
-            "http://127.0.0.1:8000/bad;path",
-            "http://unix:relative.sock",
-            "http://unix:/run/../bad.sock",
-            "http://unix:/run/dir/",
-        )
-        for bad in invalid:
-            with self.subTest(invalid=bad):
-                self.assertFalse(pv.is_nginx_upstream(bad))
-
     def test_is_go_duration(self) -> None:
         valid = (
             "0",
@@ -553,8 +488,10 @@ class TestPmValidators(unittest.TestCase):
     def test_is_nginx_location_path(self) -> None:
         for val in ("", "/v1/", "/api/v1/", "/a-b_1.~2/"):
             with self.subTest(valid=val):
-                self.assertTrue(pv.is_nginx_location_path(val))
-        self.assertFalse(pv.is_nginx_location_path("", allow_empty=False))
+                self.assertTrue(pm_validation.is_nginx_location_path(val))
+        self.assertFalse(
+            pm_validation.is_nginx_location_path("", allow_empty=False)
+        )
 
         invalid: tuple[object, ...] = (
             None,
@@ -569,12 +506,12 @@ class TestPmValidators(unittest.TestCase):
         )
         for bad in invalid:
             with self.subTest(invalid=bad):
-                self.assertFalse(pv.is_nginx_location_path(bad))
+                self.assertFalse(pm_validation.is_nginx_location_path(bad))
 
     def test_is_nginx_vhost_name(self) -> None:
         for val in ("a", "vaultwarden", "gcm-control", "mail-mcp", "app-01"):
             with self.subTest(valid=val):
-                self.assertTrue(pv.is_nginx_vhost_name(val))
+                self.assertTrue(pm_validation.is_nginx_vhost_name(val))
 
         invalid: tuple[object, ...] = (
             "",
@@ -589,12 +526,14 @@ class TestPmValidators(unittest.TestCase):
         )
         for bad in invalid:
             with self.subTest(invalid=bad):
-                self.assertFalse(pv.is_nginx_vhost_name(bad))
+                self.assertFalse(pm_validation.is_nginx_vhost_name(bad))
 
     def test_is_nginx_client_max_body_size(self) -> None:
         for val in ("0", "64k", "64K", "10m", "25M", "525M", "1g", "2G"):
             with self.subTest(valid=val):
-                self.assertTrue(pv.is_nginx_client_max_body_size(val))
+                self.assertTrue(
+                    pm_validation.is_nginx_client_max_body_size(val)
+                )
 
         invalid: tuple[object, ...] = (
             "",
@@ -611,7 +550,9 @@ class TestPmValidators(unittest.TestCase):
         )
         for bad in invalid:
             with self.subTest(invalid=bad):
-                self.assertFalse(pv.is_nginx_client_max_body_size(bad))
+                self.assertFalse(
+                    pm_validation.is_nginx_client_max_body_size(bad)
+                )
 
     def test_is_nginx_real_ip_header(self) -> None:
         for val in (
@@ -622,7 +563,7 @@ class TestPmValidators(unittest.TestCase):
             "Header123",
         ):
             with self.subTest(valid=val):
-                self.assertTrue(pv.is_nginx_real_ip_header(val))
+                self.assertTrue(pm_validation.is_nginx_real_ip_header(val))
 
         invalid: tuple[object, ...] = (
             "",
@@ -635,14 +576,14 @@ class TestPmValidators(unittest.TestCase):
         )
         for bad in invalid:
             with self.subTest(invalid=bad):
-                self.assertFalse(pv.is_nginx_real_ip_header(bad))
+                self.assertFalse(pm_validation.is_nginx_real_ip_header(bad))
 
     def test_is_nginx_proxy_read_timeout(self) -> None:
         for val in ("", 0, 60, "0", "60", "3600s", "5m", "1h", "2d"):
             with self.subTest(valid=val):
-                self.assertTrue(pv.is_nginx_proxy_read_timeout(val))
+                self.assertTrue(pm_validation.is_nginx_proxy_read_timeout(val))
         self.assertFalse(
-            pv.is_nginx_proxy_read_timeout("", allow_empty=False)
+            pm_validation.is_nginx_proxy_read_timeout("", allow_empty=False)
         )
 
         invalid: tuple[object, ...] = (
@@ -662,12 +603,14 @@ class TestPmValidators(unittest.TestCase):
         )
         for bad in invalid:
             with self.subTest(invalid=bad):
-                self.assertFalse(pv.is_nginx_proxy_read_timeout(bad))
+                self.assertFalse(
+                    pm_validation.is_nginx_proxy_read_timeout(bad)
+                )
 
     def test_is_nginx_upstream_keepalive(self) -> None:
         for val in (0, 1, 16, "0", "16"):
             with self.subTest(valid=val):
-                self.assertTrue(pv.is_nginx_upstream_keepalive(val))
+                self.assertTrue(pm_validation.is_nginx_upstream_keepalive(val))
 
         invalid: tuple[object, ...] = (
             None,
@@ -684,7 +627,9 @@ class TestPmValidators(unittest.TestCase):
         )
         for bad in invalid:
             with self.subTest(invalid=bad):
-                self.assertFalse(pv.is_nginx_upstream_keepalive(bad))
+                self.assertFalse(
+                    pm_validation.is_nginx_upstream_keepalive(bad)
+                )
 
     def test_is_env_map(self) -> None:
         for val in (

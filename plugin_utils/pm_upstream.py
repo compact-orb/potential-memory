@@ -5,10 +5,10 @@ from __future__ import annotations
 import re
 
 from plugin_utils.pm_validation import (
-    is_abs_path,
-    is_hostname,
-    is_ipv6,
-    is_port,
+    is_abs_path as is_abs_path,
+    is_hostname as is_hostname,
+    is_ipv6 as is_ipv6,
+    is_port as is_port,
 )
 
 _UPSTREAM_PATH_RE = re.compile(r"\A/[A-Za-z0-9._~/-]*\Z", re.ASCII)
@@ -76,7 +76,9 @@ def parse_nginx_upstream(
     else:
         hostport, path = rest, ""
 
-    if path and not _UPSTREAM_PATH_RE.match(path):
+    if path and (
+        not _UPSTREAM_PATH_RE.match(path) or ".." in path.split("/")
+    ):
         raise ValueError(f"Invalid nginx_upstream URL: {upstream!r}")
     if not hostport:
         raise ValueError(f"Invalid nginx_upstream URL: {upstream!r}")

@@ -10,7 +10,9 @@ import os
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 from unittest import mock
 
 from tests.ansible_test_helpers import parse_unit_sections
@@ -213,17 +215,17 @@ class TestUpdateBunnyIpsCore(unittest.TestCase):
             self.assertIn(token, msg)
 
         class _FakeResp:
-            def __enter__(self):
+            def __enter__(self) -> _FakeResp:
                 return self
 
-            def __exit__(self, *_args):
+            def __exit__(self, *_args: object) -> Literal[False]:
                 return False
 
             def read(self, size: int = -1) -> bytes:
                 return b"x" * size
 
         class _FakeOpener:
-            def open(self, _req, timeout: int = 30):
+            def open(self, _req: object, timeout: int = 30) -> _FakeResp:
                 return _FakeResp()
 
         with mock.patch.object(
@@ -260,7 +262,9 @@ class TestUpdateBunnyIpsCore(unittest.TestCase):
 
             calls: list[list[str]] = []
 
-            def _fake_run(cmd, **_kwargs):
+            def _fake_run(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 calls.append(list(cmd))
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -387,7 +391,9 @@ class TestUpdateBunnyIpsCore(unittest.TestCase):
                 changed = mod.update_nftables(nft, "OLD RULES\n")
             self.assertFalse(changed)
 
-            def _fail_apply(cmd, **_kwargs):
+            def _fail_apply(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 if cmd[:3] == ["nft", "-c", "-f"]:
                     return subprocess.CompletedProcess(cmd, 0, "", "")
                 if cmd[:2] == ["nft", "-f"]:
@@ -412,7 +418,9 @@ class TestNginxRollbackRecovery(unittest.TestCase):
             geo.write_text("GOOD GEO\n", encoding="utf-8")
             realip.write_text("GOOD REALIP\n", encoding="utf-8")
 
-            def _fake_run(cmd, **_kwargs):
+            def _fake_run(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 if cmd[:2] == ["systemctl", "is-active"]:
                     return subprocess.CompletedProcess(cmd, 0, "", "")
                 if cmd[:2] == ["nginx", "-t"]:
@@ -482,7 +490,9 @@ class TestNginxRollbackRecovery(unittest.TestCase):
             reload_rc = 1
             calls: list[list[str]] = []
 
-            def _fake_run(cmd, **_kwargs):
+            def _fake_run(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 calls.append(list(cmd))
                 if cmd[:2] == ["systemctl", "is-active"]:
                     return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -528,7 +538,9 @@ class TestNginxRollbackRecovery(unittest.TestCase):
             geo.write_text("GOOD GEO\n", encoding="utf-8")
             realip.write_text("GOOD REALIP\n", encoding="utf-8")
 
-            def _fake_run(cmd, **_kwargs):
+            def _fake_run(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 if cmd[:2] == ["systemctl", "is-active"]:
                     return subprocess.CompletedProcess(cmd, 0, "", "")
                 if cmd[:2] == ["nginx", "-t"]:
@@ -558,7 +570,9 @@ class TestNginxRollbackRecovery(unittest.TestCase):
 
             reload_rc = 1
 
-            def _fake_run(cmd, **_kwargs):
+            def _fake_run(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 if cmd[:2] == ["systemctl", "is-active"]:
                     return subprocess.CompletedProcess(cmd, 0, "", "")
                 if cmd[:2] == ["nginx", "-t"]:
@@ -607,7 +621,9 @@ class TestNginxRollbackRecovery(unittest.TestCase):
                     raise OSError("geo restore failed")
                 real_restore(path, old_content)
 
-            def _fake_run(cmd, **_kwargs):
+            def _fake_run(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 if cmd[:2] == ["systemctl", "is-active"]:
                     return subprocess.CompletedProcess(cmd, 0, "", "")
                 if cmd[:2] == ["nginx", "-t"]:
@@ -639,7 +655,9 @@ class TestNginxRollbackRecovery(unittest.TestCase):
             geo.write_text("GOOD GEO\n", encoding="utf-8")
             realip.write_text("GOOD REALIP\n", encoding="utf-8")
 
-            def _fake_run(cmd, **_kwargs):
+            def _fake_run(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 if cmd[:2] == ["systemctl", "is-active"]:
                     return subprocess.CompletedProcess(cmd, 0, "", "")
                 if cmd[:2] == ["nginx", "-t"]:
@@ -679,7 +697,9 @@ class TestNginxRollbackRecovery(unittest.TestCase):
             geo.write_text("GOOD GEO\n", encoding="utf-8")
             realip.write_text("GOOD REALIP\n", encoding="utf-8")
 
-            def _fake_run(cmd, **_kwargs):
+            def _fake_run(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 if cmd[:2] == ["systemctl", "is-active"]:
                     raise FileNotFoundError("systemctl binary missing")
                 raise AssertionError(f"unexpected cmd: {cmd}")
@@ -727,13 +747,19 @@ class TestNginxRollbackRecovery(unittest.TestCase):
                         path: Path,
                         old_content: str | None,
                         target: Path = geo,
-                        restore_fn=real_restore,
+                        restore_fn: Callable[
+                            [Path, str | None], None
+                        ] = real_restore,
                     ) -> None:
                         if path == target:
                             raise OSError("geo restore failed")
                         restore_fn(path, old_content)
 
-                    def _fake_run(cmd, stage: str = fail_stage, **_kwargs):
+                    def _fake_run(
+                        cmd: list[str],
+                        stage: str = fail_stage,
+                        **_kwargs: object,
+                    ) -> subprocess.CompletedProcess[str]:
                         if cmd[:2] == ["systemctl", "is-active"]:
                             return subprocess.CompletedProcess(cmd, 0, "", "")
                         if cmd[:2] == ["nginx", "-t"]:
@@ -789,7 +815,9 @@ class TestNginxRollbackRecovery(unittest.TestCase):
             geo.write_text("GOOD GEO\n", encoding="utf-8")
             realip.write_text("GOOD REALIP\n", encoding="utf-8")
 
-            def _fail_test(cmd, **_kwargs):
+            def _fail_test(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 if cmd[:2] == ["systemctl", "is-active"]:
                     return subprocess.CompletedProcess(cmd, 0, "", "")
                 if cmd[:2] == ["nginx", "-t"]:
