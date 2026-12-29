@@ -97,7 +97,9 @@ def _render_ansible_template(
         keep_trailing_newline=True,
         trim_blocks=True,
     )
-    return env.from_string(template_str).render(**context)
+    rendered = env.from_string(template_str).render(**context)
+    assert isinstance(rendered, str)
+    return rendered
 
 
 def _extract_key_fingerprints(key_path: Path) -> tuple[list[str], list[str]]:

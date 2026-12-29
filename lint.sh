@@ -121,6 +121,7 @@ check_python_tests() {
     check_line_length "${py_files[@]}"
     flake8 --max-line-length=80 "${py_files[@]}"
     mypy \
+        --strict \
         --ignore-missing-imports \
         --explicit-package-bases \
         --disable-error-code=import-untyped \

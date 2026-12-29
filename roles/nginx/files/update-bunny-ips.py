@@ -16,8 +16,9 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from http.client import HTTPMessage
 from pathlib import Path
-from typing import NamedTuple
+from typing import IO, NamedTuple
 
 DEFAULT_CONFIG = Path("/etc/nginx/edge-firewall.conf")
 DEFAULT_V4_URL = "https://api.bunny.net/system/edgeserverlist"
@@ -85,7 +86,15 @@ def load_config(path: Path) -> dict[str, str]:
 
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
         if not newurl.startswith("https://"):
             raise ValueError(f"Refusing non-HTTPS redirect: {newurl!r}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)

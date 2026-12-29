@@ -490,6 +490,22 @@ class TestLintWorkflowAndSystemdChecks(unittest.TestCase):
         self.assertIn("Incompatible types", output)
         self.assertFalse(cache_exists)
 
+    def test_check_python_tests_rejects_untyped_function(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            (tmp / "tests").mkdir()
+            (tmp / "roles").mkdir()
+            (tmp / "tests" / "test_untyped.py").write_text(
+                "def add_one(x):\n    return x + 1\n",
+                encoding="utf-8",
+            )
+            result = _run_lint_func("check_python_tests", tmp)
+            cache_exists = (tmp / ".mypy_cache").exists()
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no-untyped-def", output)
+        self.assertFalse(cache_exists)
+
     def test_check_python_tests_clean_fixture_leaves_no_mypy_cache(
         self,
     ) -> None:
