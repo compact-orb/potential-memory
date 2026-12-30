@@ -172,7 +172,7 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
                         "gcp_sa.json",
                         "github_app.json",
                         "github_app.pem",
-                        "bunny_s3.json",
+                        "s3.json",
                         "secrets.env",
                     ):
                         self.assertNotIn(forbidden, dest)

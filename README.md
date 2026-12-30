@@ -621,7 +621,7 @@ Host-managed files (`root:root`, `0600`, regular files — systemd
   `laughing-octo-spork.service`, which enforces `ConditionPathExists` alongside
   Ansible startup checks.
 - `/etc/laughing-octo-spork/{gcp_sa.json,github_app.json,github_app.pem}`
-  and `/etc/laughing-octo-spork/bunny_s3.json`: Optional provider credentials.
+  and `/etc/laughing-octo-spork/s3.json`: Optional provider credentials.
   See the upstream `laughing-octo-spork` README for step-by-step creation.
 - `/etc/mcp-auth-proxy/laughing-octo-spork.secrets.env`: Must contain
   `PASSWORD_HASH=<bcrypt>` (for example from
