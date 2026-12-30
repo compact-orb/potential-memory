@@ -53,8 +53,8 @@
     mcp_auth_proxy_service: *colab_mcp_auth_proxy
     mcp_auth_proxy_skip_validation: true
 
-# colab-mcp.service enforces ConditionPathExists on colab_adc.json, whereas
-# mcp-auth-proxy@colab-mcp.service relies on Ansible gating in mcp_auth_proxy.
+# Both colab-mcp.service and mcp-auth-proxy@colab-mcp.service enforce
+# ConditionPathExists= in systemd alongside Ansible startup gating.
 - name: Enable and start colab-mcp.service when colab_adc.json exists
   ansible.builtin.systemd_service:
     name: colab-mcp.service

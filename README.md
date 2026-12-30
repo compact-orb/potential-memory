@@ -566,8 +566,9 @@ Host-managed files (`root:root`, `0600`, never written by Ansible):
   `mail-mcp.service` (`--config %d/config.toml`). The unit skips starting via
   `ConditionPathExists` and Ansible checks existence before starting it.
 - `/etc/mcp-auth-proxy/secrets.env`: Must contain `PASSWORD_HASH=<bcrypt>`
-  (loaded via optional `EnvironmentFile=-`, never on argv). Ansible starts
-  `mcp-auth-proxy.service` only when this file exists.
+  (loaded via optional `EnvironmentFile=-`, never on argv).
+  `mcp-auth-proxy.service` enforces `ConditionPathExists` on this file
+  alongside Ansible startup checks.
 
 ### Opt-in `colab-mcp` + `mcp-auth-proxy@colab-mcp` Configuration (No Secrets in Git)
 
@@ -602,8 +603,8 @@ Host-managed files (`root:root`, `0600`, never written by Ansible):
   integrations.
 - `/etc/mcp-auth-proxy/colab-mcp.secrets.env`: Must contain
   `PASSWORD_HASH=<bcrypt>` (loaded via optional `EnvironmentFile=-`, never on
-  argv). Ansible starts `mcp-auth-proxy@colab-mcp.service` only when this file
-  exists.
+  argv). `mcp-auth-proxy@colab-mcp.service` enforces `ConditionPathExists` on
+  its env and secrets files alongside Ansible startup checks.
 
 ## Validation
 
