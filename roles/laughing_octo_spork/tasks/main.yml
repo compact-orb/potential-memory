@@ -1,0 +1,4 @@
+---
+- name: Configure laughing-octo-spork, auth proxy, and NGINX proxy
+  ansible.builtin.include_tasks: configure.yml
+  when: laughing_octo_spork_enabled | bool

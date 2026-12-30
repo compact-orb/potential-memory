@@ -3,8 +3,8 @@
 Local Ansible playbook (`local.yml`) for configuring Gentoo Linux hosts with
 verified `ansible-pull`, bootloader updates, NetworkManager, Portage
 repositories, host hardening, AppArmor, zram, logind, ntsync, Sunshine, and
-opt-in Vaultwarden, `gcm-control`, `mail-mcp`, and `colab-mcp` (with shared
-NGINX/Certbot and `mcp-auth-proxy` helpers and encrypted Vaultwarden S3
+opt-in Vaultwarden, `gcm-control`, `mail-mcp`, and `laughing-octo-spork` (with
+shared NGINX/Certbot and `mcp-auth-proxy` helpers and encrypted Vaultwarden S3
 backups).
 
 > **Security Warning:** `roles/security/defaults/main.yml` hardcodes a personal
@@ -95,13 +95,15 @@ Ensure the target Gentoo host satisfies these prerequisites before running
     (`net-misc/openssh`)**: `roles/network/tasks/main.yml` enables
     `NetworkManager-wait-online.service` and enables/starts
     `NetworkManager.service` and `sshd.service`.
-12. **Vaultwarden, `gcm-control`, `mail-mcp`, `colab-mcp`, NGINX, and Certbot
-    (opt-in)**: `www-servers/nginx`, `app-crypt/certbot` (`certbot.timer`),
-    `net-firewall/nftables` (when `nginx_firewall_enabled: true`), plus
-    `app-admin/vaultwarden` (+ `sqlite3`, `tar`, `gpg`/`gpgconf`,
-    `net-misc/rclone`), `net-vpn/glowing-computing-machine`,
+12. **Vaultwarden, `gcm-control`, `mail-mcp`, `laughing-octo-spork`, NGINX, and
+    Certbot (opt-in)**: `www-servers/nginx`, `app-crypt/certbot`
+    (`certbot.timer`), `net-firewall/nftables` (when
+    `nginx_firewall_enabled: true`), plus `app-admin/vaultwarden` (+ `sqlite3`,
+    `tar`, `gpg`/`gpgconf`, `net-misc/rclone`),
+    `net-vpn/glowing-computing-machine`,
     `net-mail/mail-mcp` + `net-proxy/mcp-auth-proxy`, or
-    `net-misc/colab-mcp` + `net-proxy/mcp-auth-proxy` for each enabled role.
+    `net-misc/laughing-octo-spork` + `net-proxy/mcp-auth-proxy` for each
+    enabled role.
 
 ## Usage
 
@@ -256,8 +258,8 @@ the opt-in service roles rather than listed as top-level roles):
     delegates reverse-proxy and Certbot TLS setup to the shared `nginx` helper
     role (`roles/nginx/{tasks/base.yml,tasks/service_vhost.yml}` with catch-all
     `default_server` rejection and per-service `/etc/nginx/conf.d/*.conf`
-    vhosts shared with `gcm-control`, `mail-mcp`, and `colab-mcp`), and
-    installs daily encrypted SQLite-to-S3 backups via
+    vhosts shared with `gcm-control`, `mail-mcp`, and `laughing-octo-spork`),
+    and installs daily encrypted SQLite-to-S3 backups via
     `vaultwarden-backup.timer` (configured via `/etc/vaultwarden/backup.env`,
     `root:root`, `0600`).
 12. **`gcm_control`**: Opt-in (`gcm_control_enabled: false` by default).
@@ -273,21 +275,22 @@ the opt-in service roles rather than listed as top-level roles):
     `127.0.0.1:8002` with SSE buffering disabled and `25M` body limit, and
     starts each unit only when its host-managed secret file exists
     (`/etc/mail-mcp/config.toml` or `/etc/mcp-auth-proxy/secrets.env`).
-14. **`colab_mcp`**: Opt-in (`colab_mcp_enabled: false` by default). Renders
-    non-secret `/etc/colab-mcp.env` (`127.0.0.1:8003`, isolated from
-    `/etc/colab-mcp` for `LoadCredential=`) and
-    `/etc/mcp-auth-proxy/colab-mcp.env` (`127.0.0.1:8004` targeting
-    `http://127.0.0.1:8003` without `/mcp`), proxies NGINX to
-    `127.0.0.1:8004` with SSE buffering disabled, `1M` body limit, `720s`
-    timeout (60s margin over `colab-mcp`'s 660s broker timeout), and
+14. **`laughing_octo_spork`**: Opt-in (`laughing_octo_spork_enabled: false`
+    by default). Renders non-secret `/etc/laughing-octo-spork.env`
+    (`127.0.0.1:8003`, isolated from `/etc/laughing-octo-spork` for
+    `LoadCredential=`) and `/etc/mcp-auth-proxy/laughing-octo-spork.env`
+    (`127.0.0.1:8004` targeting `http://127.0.0.1:8003` without `/mcp`),
+    proxies NGINX to `127.0.0.1:8004` with SSE buffering disabled, `1M` body
+    limit, `720s` timeout (60s margin over the broker's 660s timeout), and
     `X-Request-ID`, and starts each unit only when its host-managed secret file
-    exists (`/etc/colab-mcp/colab_adc.json` or
-    `/etc/mcp-auth-proxy/colab-mcp.secrets.env`).
+    exists (`/etc/laughing-octo-spork/colab_adc.json` or
+    `/etc/mcp-auth-proxy/laughing-octo-spork.secrets.env`).
 
 ### Shared `nginx` Helper Role
 
-Services such as `vaultwarden`, `gcm-control`, `mail-mcp`, and `colab-mcp`
-share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
+Services such as `vaultwarden`, `gcm-control`, `mail-mcp`, and
+`laughing-octo-spork` share `roles/nginx/` instead of owning
+`/etc/nginx/nginx.conf`:
 
 - `tasks_from: base.yml` runs at most once per host per play and installs
   `/etc/nginx/nginx.conf` (with catch-all `default_server` rejection: HTTP
@@ -296,7 +299,8 @@ share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
   `nginx.service`, and optional Bunny CDN IP sync (`update-bunny-ips.timer`)
   and `nftables` port-443 firewall (`nginx-edge-firewall.service`).
 - `tasks_from: service_vhost.yml` is the entrypoint used by opt-in service
-  roles (`vaultwarden`, `gcm_control`, `mail_mcp`, and `colab_mcp`). It accepts
+  roles (`vaultwarden`, `gcm_control`, `mail_mcp`, and `laughing_octo_spork`).
+  It accepts
   a required `nginx_service_vhost` mapping (`prefix`, `vhost_name`, `upstream`,
   plus optional per-service defaults for any per-vhost option key derived from
   `roles/nginx/defaults/main.yml` via `pm_nginx_vhost_option_keys`) and
@@ -339,7 +343,7 @@ share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
   `nginx_vhost` dict (supplied by `service_vhost.yml` or directly by callers)
   and applies canonical per-vhost defaults via `pm_normalize_nginx_vhost`.
 - Host-wide shared defaults: `vaultwarden`, `gcm_control`, `mail_mcp`, and
-  `colab_mcp` omit the six shared NGINX/Certbot defaults
+  `laughing_octo_spork` omit the six shared NGINX/Certbot defaults
   (`nginx_certbot_email`, `nginx_certbot_enabled`, `nginx_certbot_webroot`,
   `nginx_allow_edge_only`, `nginx_trusted_proxies`, and
   `nginx_real_ip_header`) from their role defaults. Operators can set these
@@ -352,9 +356,10 @@ share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
   `nginx_certbot_enabled: true`).
 - Key optional variables (defaults in `roles/nginx/defaults/main.yml`):
   `nginx_proxy_buffering` (default `true`; set `false` for SSE services like
-  `mail-mcp` and `colab-mcp`, which also sets `gzip off;` and raises
+  `mail-mcp` and `laughing-octo-spork`, which also sets `gzip off;` and raises
   `proxy_read_timeout`/`proxy_send_timeout` to `3600s` unless overridden, such
-  as `colab-mcp`'s `720s` with a 60s margin over the 660s broker timeout),
+  as `laughing-octo-spork`'s `720s` with a 60s margin over the 660s broker
+  timeout),
   `nginx_proxy_request_buffering` (default `true`; set `false` for
   large/streaming uploads), `nginx_proxy_read_timeout`,
   `nginx_client_max_body_size`, `nginx_trusted_proxies`,
@@ -389,17 +394,18 @@ share `roles/nginx/` instead of owning `/etc/nginx/nginx.conf`:
 
 ### Shared `mcp_auth_proxy` Helper Role
 
-MCP service roles (`mail_mcp` and `colab_mcp`) share `roles/mcp_auth_proxy/` to
-validate and configure `mcp-auth-proxy` units and their NGINX virtual hosts:
+MCP service roles (`mail_mcp` and `laughing_octo_spork`) share
+`roles/mcp_auth_proxy/` to validate and configure `mcp-auth-proxy` units and
+their NGINX virtual hosts:
 
 - `tasks_from: service.yml` is the single entrypoint. It validates upfront that
   `mcp_auth_proxy_service` is a mapping containing all five required non-empty
   string keys before dispatching to `validate.yml` or `apply.yml`:
-  - `prefix`: caller variable prefix (e.g. `mail_mcp`, `colab_mcp`).
+  - `prefix`: caller variable prefix (e.g. `mail_mcp`, `laughing_octo_spork`).
   - `vhost_name`: unique NGINX vhost slug for `/etc/nginx/conf.d/<name>.conf`.
   - `env_path`: rendered non-secret env file path under `/etc/mcp-auth-proxy/`.
   - `secrets_path`: host-managed secrets file path gating service startup.
-  - `service_name`: systemd unit name (e.g. `mcp-auth-proxy@colab-mcp.service`).
+  - `service_name`: systemd unit name (e.g. `mcp-auth-proxy@mail-mcp.service`).
 - Optional invocation-scoped control flags:
   - `mcp_auth_proxy_validate_only` (default `false`): runs `validate.yml` only
     for fail-fast preflight checks before any host mutation.
@@ -570,41 +576,73 @@ Host-managed files (`root:root`, `0600`, never written by Ansible):
   `mcp-auth-proxy.service` enforces `ConditionPathExists` on this file
   alongside Ansible startup checks.
 
-### Opt-in `colab-mcp` + `mcp-auth-proxy@colab-mcp` Configuration (No Secrets in Git)
+### Opt-in `laughing-octo-spork` + `mcp-auth-proxy` (No Secrets in Git)
 
-Add non-secret settings to `/etc/ansible/local-vars.yml`:
+Install packages from `automatic-journey` first (`--getbinpkg=n` if building
+from source before binary packages exist):
 
-```yaml
-colab_mcp_enabled: true
-colab_mcp_domain: "https://colab.example.com"
-colab_mcp_origin_domain: "colab-origin.example.com"
-colab_mcp_certbot_email: "admin@example.com"
-# Optional: restrict HTTPS to Bunny CDN + nginx_firewall_extra_cidrs
-colab_mcp_allow_edge_only: false
+```bash
+sudo emaint sync -r automatic-journey
+sudo emerge --getbinpkg=n --oneshot \
+  net-misc/laughing-octo-spork '>=net-proxy/mcp-auth-proxy-2.11.5-r5'
 ```
 
-`colab_mcp_domain` must be an `https://` origin URL without a path (required by
-`mcp-auth-proxy` `EXTERNAL_URL`). NGINX proxies only to
-`mcp-auth-proxy@colab-mcp` (`127.0.0.1:8004`) with SSE buffering disabled, `1M`
-body limit, `720s` read/send timeouts (60s margin over `colab-mcp`'s 660s
-broker timeout), and `X-Request-ID`, never directly to `colab-mcp`
-(`127.0.0.1:8003`). `MCP_AUTH_PROXY_TARGET` omits `/mcp` because
-`mcp-auth-proxy` joins request paths onto the target URL and `colab-mcp` serves
-`/mcp` directly. `colab_mcp_auth_proxy_trusted_proxies` defaults to
-`["127.0.0.1/32"]` (CIDR notation is required).
+Point DNS for `laughing_octo_spork_origin_domain` at the host (for Certbot
+HTTP-01) and `laughing_octo_spork_domain` at your public/CDN endpoint, then add
+non-secret settings to `/etc/ansible/local-vars.yml`:
 
-Host-managed files (`root:root`, `0600`, never written by Ansible):
+```yaml
+laughing_octo_spork_enabled: true
+laughing_octo_spork_domain: "https://colab.example.com"
+laughing_octo_spork_origin_domain: "colab-origin.example.com"
+laughing_octo_spork_certbot_email: "admin@example.com"
+# Optional: restrict HTTPS to Bunny CDN + nginx_firewall_extra_cidrs
+laughing_octo_spork_allow_edge_only: false
+```
 
-- `/etc/colab-mcp/colab_adc.json`: Required OAuth ADC credentials loaded via
-  `LoadCredential=` by `colab-mcp.service`. The unit enforces
-  `ConditionPathExists` and Ansible checks existence before starting it.
-- `/etc/colab-mcp/{gcp_sa.json,github_app.json,github_app.pem,bunny_s3.json}`:
-  Optional host-managed credential files (`root:root`, `0600`) for additional
-  integrations.
-- `/etc/mcp-auth-proxy/colab-mcp.secrets.env`: Must contain
-  `PASSWORD_HASH=<bcrypt>` (loaded via optional `EnvironmentFile=-`, never on
-  argv). `mcp-auth-proxy@colab-mcp.service` enforces `ConditionPathExists` on
-  its env and secrets files alongside Ansible startup checks.
+`laughing_octo_spork_domain` must be an `https://` origin URL without a path
+(required by `mcp-auth-proxy` `EXTERNAL_URL`). NGINX proxies only to
+`mcp-auth-proxy@laughing-octo-spork` (`127.0.0.1:8004`) with SSE buffering
+disabled, `1M` body limit, `720s` read/send timeouts (60s margin over the
+broker's 660s timeout), and `X-Request-ID`, never directly to
+`laughing-octo-spork` (`127.0.0.1:8003`). `MCP_AUTH_PROXY_TARGET` omits `/mcp`
+because `mcp-auth-proxy` joins request paths onto the target URL and
+`laughing-octo-spork` serves `/mcp` directly.
+`laughing_octo_spork_auth_proxy_trusted_proxies` defaults to `["127.0.0.1/32"]`
+(CIDR notation is required).
+
+Host-managed files (`root:root`, `0600`, regular files — systemd
+`LoadCredential=` ignores symlinks; never written by Ansible):
+
+- `/etc/laughing-octo-spork/colab_adc.json`: Required OAuth ADC credentials
+  (must include `quota_project_id`). Loaded via `LoadCredential=` by
+  `laughing-octo-spork.service`, which enforces `ConditionPathExists` alongside
+  Ansible startup checks.
+- `/etc/laughing-octo-spork/{gcp_sa.json,github_app.json,github_app.pem}`
+  and `/etc/laughing-octo-spork/bunny_s3.json`: Optional provider credentials.
+  See the upstream `laughing-octo-spork` README for step-by-step creation.
+- `/etc/mcp-auth-proxy/laughing-octo-spork.secrets.env`: Must contain
+  `PASSWORD_HASH=<bcrypt>` (for example from
+  `htpasswd -nbBC 10 "" '<password>' | cut -d: -f2`). Loaded via optional
+  `EnvironmentFile=-`, never on argv.
+  `mcp-auth-proxy@laughing-octo-spork.service` enforces `ConditionPathExists`
+  on both its env and secrets files alongside Ansible startup checks.
+- Optional non-secret broker overrides live in `/etc/laughing-octo-spork.env`
+  (outside `/etc/laughing-octo-spork/`).
+
+After running `sudo /usr/local/sbin/verified-ansible-pull`, verify:
+
+```bash
+curl --fail http://127.0.0.1:8003/healthz
+systemctl is-active laughing-octo-spork.service \
+  mcp-auth-proxy@laughing-octo-spork.service \
+  mail-mcp.service mcp-auth-proxy.service
+```
+
+Connect `https://<laughing_octo_spork_domain>/mcp` in `gemini.google.com`, log
+in through `mcp-auth-proxy`, and run one GCP or GitHub token mint to verify
+`MemoryDenyWriteExecute=yes` and `PrivateUsers=yes` under live CPython +
+`dev-python/cryptography`.
 
 ## Validation
 

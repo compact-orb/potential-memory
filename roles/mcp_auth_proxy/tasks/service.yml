@@ -5,11 +5,11 @@
 # mcp_auth_proxy_service mapping and optional invocation-scoped control flags:
 #
 # Required mcp_auth_proxy_service keys (all non-empty strings):
-#   prefix: role variable prefix (e.g. mail_mcp, colab_mcp)
+#   prefix: role variable prefix (e.g. mail_mcp, laughing_octo_spork)
 #   vhost_name: unique NGINX vhost slug for /etc/nginx/conf.d/<name>.conf
 #   env_path: rendered non-secret env file path under /etc/mcp-auth-proxy/
 #   secrets_path: host-managed secrets file path gating service startup
-#   service_name: systemd unit name (e.g. mcp-auth-proxy@colab-mcp.service)
+#   service_name: systemd unit name (e.g. mcp-auth-proxy@mail-mcp.service)
 #
 # Optional control flags (invocation-scoped):
 #   mcp_auth_proxy_validate_only: true to run validate.yml only (preflight)

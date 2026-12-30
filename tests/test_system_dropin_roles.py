@@ -113,11 +113,11 @@ ROLE_TEST_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "apparmor": ("test_apparmor.py",),
     "bootloader": ("test_update_bootloader.py",),
-    "colab_mcp": ("test_colab_mcp.py",),
+    "laughing_octo_spork": ("test_laughing_octo_spork.py",),
     "gcm_control": ("test_gcm_control.py",),
     "logind": ("test_system_dropin_roles.py",),
     "mail_mcp": ("test_mail_mcp.py",),
-    "mcp_auth_proxy": ("test_colab_mcp.py", "test_mail_mcp.py"),
+    "mcp_auth_proxy": ("test_laughing_octo_spork.py", "test_mail_mcp.py"),
     "network": ("test_network.py",),
     "nginx": (
         "test_nginx_edge.py",

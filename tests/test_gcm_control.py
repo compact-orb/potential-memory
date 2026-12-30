@@ -306,7 +306,12 @@ class TestGcmControlRole(unittest.TestCase):
         )
 
     def test_roles_forbid_reload_systemd_manager_handler(self) -> None:
-        for role_name in ("colab_mcp", "gcm_control", "mail_mcp", "nginx"):
+        for role_name in (
+            "gcm_control",
+            "laughing_octo_spork",
+            "mail_mcp",
+            "nginx",
+        ):
             role_dir = REPO_ROOT / "roles" / role_name
             handlers = load_yaml(role_dir / "handlers" / "main.yml")
             assert isinstance(handlers, list)

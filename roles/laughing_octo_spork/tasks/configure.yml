@@ -1,0 +1,60 @@
+---
+- name: Validate laughing-octo-spork, mcp-auth-proxy, and NGINX parameters
+  ansible.builtin.include_role:
+    name: mcp_auth_proxy
+    tasks_from: service.yml
+  vars:
+    mcp_auth_proxy_service: &laughing_octo_spork_auth_proxy
+      prefix: laughing_octo_spork
+      vhost_name: laughing-octo-spork
+      env_path: /etc/mcp-auth-proxy/laughing-octo-spork.env
+      secrets_path: /etc/mcp-auth-proxy/laughing-octo-spork.secrets.env
+      service_name: mcp-auth-proxy@laughing-octo-spork.service
+    mcp_auth_proxy_validate_only: true
+
+# Mode 0700: service reads credentials as root via LoadCredential.
+- name: Ensure /etc/laughing-octo-spork directory exists
+  ansible.builtin.file:
+    path: /etc/laughing-octo-spork
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Stat host-managed /etc/laughing-octo-spork/colab_adc.json
+  ansible.builtin.stat:
+    path: /etc/laughing-octo-spork/colab_adc.json
+  register: _laughing_octo_spork_adc_stat
+  check_mode: false
+
+- name: Set laughing-octo-spork readiness fact
+  ansible.builtin.set_fact:
+    _laughing_octo_spork_adc_ready: >-
+      {{ _laughing_octo_spork_adc_stat.stat.exists | bool }}
+
+- name: Render /etc/laughing-octo-spork.env
+  ansible.builtin.template:
+    src: laughing-octo-spork.env.j2
+    dest: /etc/laughing-octo-spork.env
+    owner: root
+    group: root
+    mode: '0600'
+  notify: Restart laughing-octo-spork
+
+- name: Configure mcp-auth-proxy@laughing-octo-spork and NGINX virtual host
+  ansible.builtin.include_role:
+    name: mcp_auth_proxy
+    tasks_from: service.yml
+  vars:
+    mcp_auth_proxy_service: *laughing_octo_spork_auth_proxy
+    mcp_auth_proxy_skip_validation: true
+
+# Both units enforce ConditionPathExists= alongside Ansible startup gating.
+- name: Enable and start laughing-octo-spork.service when colab_adc.json exists
+  ansible.builtin.systemd_service:
+    name: laughing-octo-spork.service
+    enabled: true
+    state: >-
+      {{ 'started'
+         if (systemd_is_booted and (_laughing_octo_spork_adc_ready | bool))
+         else omit }}
