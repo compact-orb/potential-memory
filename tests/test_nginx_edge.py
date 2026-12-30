@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import io
 import ipaddress
 import os
@@ -236,6 +237,155 @@ class TestUpdateBunnyIpsCore(unittest.TestCase):
         size_msg = str(size_ctx.exception)
         self.assertIn(str(mod.MAX_RESPONSE_BYTES), size_msg)
         self.assertIn("2 MiB", size_msg)
+
+    def test_fetch_json_list_retries_transient_http_exceptions(self) -> None:
+        mod = load_update_bunny_ips_module()
+        cases: list[tuple[str, Exception, bool]] = [
+            (
+                "incomplete_read",
+                http.client.IncompleteRead(b"partial", 10),
+                True,
+            ),
+            (
+                "bad_status_line",
+                http.client.BadStatusLine("HTTP/1.1 bad"),
+                False,
+            ),
+        ]
+        for label, exc, fail_on_read in cases:
+            with self.subTest(case=label):
+                attempts = 0
+                sleeps: list[float] = []
+
+                class _FakeResp:
+                    def __enter__(self) -> _FakeResp:
+                        return self
+
+                    def __exit__(self, *_args: object) -> Literal[False]:
+                        return False
+
+                    def read(self, _size: int = -1) -> bytes:
+                        if fail_on_read and attempts < 3:
+                            raise exc
+                        return b'["89.187.188.1"]'
+
+                class _FakeOpener:
+                    def open(
+                        self, _req: object, timeout: int = 30
+                    ) -> _FakeResp:
+                        nonlocal attempts
+                        attempts += 1
+                        if not fail_on_read and attempts < 3:
+                            raise exc
+                        return _FakeResp()
+
+                with (
+                    mock.patch.object(
+                        mod.urllib.request,
+                        "build_opener",
+                        return_value=_FakeOpener(),
+                    ),
+                    mock.patch.object(mod.time, "sleep", sleeps.append),
+                ):
+                    result = mod.fetch_json_list(
+                        "https://api.bunny.net/transient", retries=3
+                    )
+
+                self.assertEqual(result, ["89.187.188.1"])
+                self.assertEqual(attempts, 3)
+                self.assertEqual(sleeps, [2.0, 4.0])
+
+    def test_fetch_json_list_exhausted_http_and_value_error(self) -> None:
+        mod = load_update_bunny_ips_module()
+        http_cases: list[tuple[str, Exception, bool]] = [
+            (
+                "incomplete_read",
+                http.client.IncompleteRead(b"partial", 10),
+                True,
+            ),
+            (
+                "bad_status_line",
+                http.client.BadStatusLine("HTTP/1.1 bad"),
+                False,
+            ),
+        ]
+        for label, exc, fail_on_read in http_cases:
+            with self.subTest(case=label):
+                attempts = 0
+                sleeps: list[float] = []
+
+                class _FailResp:
+                    def __enter__(self) -> _FailResp:
+                        return self
+
+                    def __exit__(self, *_args: object) -> Literal[False]:
+                        return False
+
+                    def read(self, _size: int = -1) -> bytes:
+                        if fail_on_read:
+                            raise exc
+                        return b"[]"
+
+                class _FailOpener:
+                    def open(
+                        self, _req: object, timeout: int = 30
+                    ) -> _FailResp:
+                        nonlocal attempts
+                        attempts += 1
+                        if not fail_on_read:
+                            raise exc
+                        return _FailResp()
+
+                url = f"https://api.bunny.net/exhausted-{label}"
+                with (
+                    mock.patch.object(
+                        mod.urllib.request,
+                        "build_opener",
+                        return_value=_FailOpener(),
+                    ),
+                    mock.patch.object(mod.time, "sleep", sleeps.append),
+                ):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        mod.fetch_json_list(url, retries=3)
+
+                self.assertIn(url, str(ctx.exception))
+                self.assertEqual(attempts, 3)
+                self.assertEqual(sleeps, [2.0, 4.0])
+
+        val_attempts = 0
+        val_sleeps: list[float] = []
+
+        class _BadJsonResp:
+            def __enter__(self) -> _BadJsonResp:
+                return self
+
+            def __exit__(self, *_args: object) -> Literal[False]:
+                return False
+
+            def read(self, _size: int = -1) -> bytes:
+                return b"not-json"
+
+        class _BadJsonOpener:
+            def open(
+                self, _req: object, timeout: int = 30
+            ) -> _BadJsonResp:
+                nonlocal val_attempts
+                val_attempts += 1
+                return _BadJsonResp()
+
+        with (
+            mock.patch.object(
+                mod.urllib.request,
+                "build_opener",
+                return_value=_BadJsonOpener(),
+            ),
+            mock.patch.object(mod.time, "sleep", val_sleeps.append),
+        ):
+            with self.assertRaises(ValueError):
+                mod.fetch_json_list("https://api.bunny.net/bad-json", retries=3)
+
+        self.assertEqual(val_attempts, 1)
+        self.assertEqual(val_sleeps, [])
 
     def test_main_updates_nginx_and_nft_and_collapses_cidrs(self) -> None:
         mod = load_update_bunny_ips_module()

@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
-from http.client import HTTPMessage
+from http.client import HTTPException, HTTPMessage
 from pathlib import Path
 from typing import IO, NamedTuple
 
@@ -124,7 +124,13 @@ def fetch_json_list(
             ):
                 raise ValueError(f"Expected JSON string list from {url}")
             return data
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+        except (
+            HTTPException,
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            ValueError,
+        ) as e:
             last_err = e
             if isinstance(e, ValueError):
                 raise
