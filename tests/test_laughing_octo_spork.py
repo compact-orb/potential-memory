@@ -497,6 +497,77 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
             cases=cases,
         )
 
+    def test_docs_and_role_comments_match_role_contracts(self) -> None:
+        readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        service_yml_text = (
+            PROXY_ROLE_DIR / "tasks" / "service.yml"
+        ).read_text(encoding="utf-8")
+
+        service_names: set[str] = set()
+        for role_dir in (ROLE_DIR, REPO_ROOT / "roles" / "mail_mcp"):
+            role_tasks = load_yaml(role_dir / "tasks" / "configure.yml")
+            assert isinstance(role_tasks, list)
+            for task in role_tasks:
+                if not isinstance(task, dict):
+                    continue
+                inc = task.get("ansible.builtin.include_role")
+                if not (
+                    isinstance(inc, dict)
+                    and inc.get("name") == "mcp_auth_proxy"
+                ):
+                    continue
+                task_vars = task.get("vars")
+                if not isinstance(task_vars, dict):
+                    continue
+                svc = task_vars.get("mcp_auth_proxy_service")
+                if isinstance(svc, dict) and isinstance(
+                    svc.get("service_name"), str
+                ):
+                    service_names.add(svc["service_name"])
+
+        self.assertEqual(
+            service_names,
+            {
+                "mcp-auth-proxy.service",
+                f"mcp-auth-proxy@{SLUG}.service",
+            },
+        )
+        for doc_text in (readme_text, service_yml_text):
+            self.assertNotIn("mcp-auth-proxy@mail-mcp.service", doc_text)
+            for unit_name in service_names:
+                self.assertIn(unit_name, doc_text)
+
+        self.assertNotIn(f"https://<{PREFIX}_domain>", readme_text)
+
+        section_header = f"### Opt-in `{SLUG}`"
+        self.assertIn(section_header, readme_text)
+        section = readme_text.split(section_header, 1)[1].split(
+            "\n## ", 1
+        )[0]
+        self.assertIn(f"<{PREFIX}_domain>/mcp", section)
+
+        host_managed_after = section.split("Host-managed files", 1)[1]
+        host_managed_block = "\n\n".join(
+            host_managed_after.split("\n\n")[:2]
+        )
+
+        role_tasks = load_yaml(ROLE_DIR / "tasks" / "configure.yml")
+        assert isinstance(role_tasks, list)
+        managed_templates: list[tuple[str, str]] = []
+        for task in role_tasks:
+            if not isinstance(task, dict):
+                continue
+            tmpl = task.get("ansible.builtin.template")
+            if isinstance(tmpl, dict):
+                managed_templates.append(
+                    (str(tmpl["src"]), str(tmpl["dest"]))
+                )
+        self.assertTrue(managed_templates)
+        for tmpl_src, tmpl_dest in managed_templates:
+            self.assertNotIn(tmpl_dest, host_managed_block)
+            self.assertIn(tmpl_dest, section)
+            self.assertIn(tmpl_src, section)
+
 
 if __name__ == "__main__":
     unittest.main()
