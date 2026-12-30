@@ -77,8 +77,9 @@
     Flush handlers before starting {{ mcp_auth_proxy_service.service_name }}
   ansible.builtin.meta: flush_handlers
 
-# mcp-auth-proxy units load optional EnvironmentFile=- without
-# ConditionPathExists, so Ansible gates startup on secrets_path.
+# mcp-auth-proxy systemd units enforce ConditionPathExists= on secrets files;
+# Ansible also gates startup on secrets_path so runs skip starting missing
+# instances cleanly.
 - name: >-
     Enable and start proxy unit when secrets exist for
     {{ mcp_auth_proxy_service.service_name }}
