@@ -635,7 +635,8 @@ Host-managed files (`root:root`, `0600`, regular files — systemd
   on both its env file and this shared secrets file via the drop-in below,
   alongside Ansible startup checks.
 
-Ansible-managed files (`root:root`, `0600`, overwritten on each Ansible run):
+Ansible-managed files (`root:root`, overwritten on each Ansible run; `0600`
+unless noted):
 
 - `/etc/laughing-octo-spork.env`: Rendered from `laughing-octo-spork.env.j2`
   by `roles/laughing_octo_spork/tasks/configure.yml` (outside
@@ -643,8 +644,8 @@ Ansible-managed files (`root:root`, `0600`, overwritten on each Ansible run):
   credentials).
 - `/etc/mcp-auth-proxy/laughing-octo-spork.env`: Rendered by the shared
   `mcp_auth_proxy` helper role (`mcp-auth-proxy.env.j2`).
-- `/etc/systemd/system/mcp-auth-proxy@.service.d/10-secrets.conf`: Installed
-  by `roles/mcp_auth_proxy` so templated instances share
+- `/etc/systemd/system/mcp-auth-proxy@.service.d/10-secrets.conf` (`0644`):
+  Installed by `roles/mcp_auth_proxy` so templated instances share
   `/etc/mcp-auth-proxy/secrets.env`.
 - `/etc/nginx/conf.d/laughing-octo-spork.conf`: Rendered by the shared `nginx`
   helper role (`vhost.conf.j2`).
