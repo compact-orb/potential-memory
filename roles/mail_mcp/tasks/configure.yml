@@ -16,7 +16,6 @@
       prefix: mail_mcp
       vhost_name: mail-mcp
       env_path: /etc/mcp-auth-proxy/mcp-auth-proxy.env
-      secrets_path: /etc/mcp-auth-proxy/secrets.env
       service_name: mcp-auth-proxy.service
     mcp_auth_proxy_validate_only: true
 

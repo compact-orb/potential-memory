@@ -8,7 +8,6 @@
       prefix: laughing_octo_spork
       vhost_name: laughing-octo-spork
       env_path: /etc/mcp-auth-proxy/laughing-octo-spork.env
-      secrets_path: /etc/mcp-auth-proxy/laughing-octo-spork.secrets.env
       service_name: mcp-auth-proxy@laughing-octo-spork.service
     mcp_auth_proxy_validate_only: true
 

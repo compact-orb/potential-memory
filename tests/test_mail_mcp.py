@@ -32,7 +32,6 @@ def _proxy_template_ctx(defaults: dict[str, object]) -> dict[str, object]:
             "prefix": "mail_mcp",
             "vhost_name": "mail-mcp",
             "env_path": "/etc/mcp-auth-proxy/mcp-auth-proxy.env",
-            "secrets_path": "/etc/mcp-auth-proxy/secrets.env",
             "service_name": "mcp-auth-proxy.service",
         },
         "mcp_auth_proxy_domain": defaults["mail_mcp_domain"],
@@ -206,9 +205,7 @@ class TestMailMcpRole(unittest.TestCase):
             proxy_service["env_path"],
             "/etc/mcp-auth-proxy/mcp-auth-proxy.env",
         )
-        self.assertEqual(
-            proxy_service["secrets_path"], "/etc/mcp-auth-proxy/secrets.env"
-        )
+        self.assertNotIn("secrets_path", proxy_service)
         self.assertEqual(
             proxy_service["service_name"], "mcp-auth-proxy.service"
         )

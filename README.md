@@ -285,7 +285,7 @@ the opt-in service roles rather than listed as top-level roles):
     `X-Request-ID`, and starts `laughing-octo-spork.service` only when
     `/etc/laughing-octo-spork/colab_adc.json` is a regular file and
     `mcp-auth-proxy@laughing-octo-spork.service` only when
-    `/etc/mcp-auth-proxy/laughing-octo-spork.secrets.env` exists.
+    `/etc/mcp-auth-proxy/secrets.env` exists (shared via a systemd drop-in).
 
 ### Shared `nginx` Helper Role
 
@@ -400,14 +400,18 @@ MCP service roles (`mail_mcp` and `laughing_octo_spork`) share
 their NGINX virtual hosts:
 
 - `tasks_from: service.yml` is the single entrypoint. It validates upfront that
-  `mcp_auth_proxy_service` is a mapping containing all five required non-empty
+  `mcp_auth_proxy_service` is a mapping containing all four required non-empty
   string keys before dispatching to `validate.yml` or `apply.yml`:
   - `prefix`: caller variable prefix (e.g. `mail_mcp`, `laughing_octo_spork`).
   - `vhost_name`: unique NGINX vhost slug for `/etc/nginx/conf.d/<name>.conf`.
   - `env_path`: rendered non-secret env file path under `/etc/mcp-auth-proxy/`.
-  - `secrets_path`: host-managed secrets file path gating service startup.
   - `service_name`: systemd unit name (e.g. `mcp-auth-proxy.service`,
     `mcp-auth-proxy@laughing-octo-spork.service`).
+- Shared secrets: all `mcp-auth-proxy` instances share host-managed
+  `/etc/mcp-auth-proxy/secrets.env` (`root:root`, `0600`). For templated `@`
+  units, `apply.yml` installs
+  `/etc/systemd/system/mcp-auth-proxy@.service.d/10-secrets.conf` to override
+  the upstream unit's `%i.secrets.env` with `/etc/mcp-auth-proxy/secrets.env`.
 - Optional invocation-scoped control flags:
   - `mcp_auth_proxy_validate_only` (default `false`): runs `validate.yml` only
     for fail-fast preflight checks before any host mutation.
@@ -573,10 +577,10 @@ Host-managed files (`root:root`, `0600`, never written by Ansible):
 - `/etc/mail-mcp/config.toml`: Loaded via `LoadCredential=` by
   `mail-mcp.service` (`--config %d/config.toml`). The unit skips starting via
   `ConditionPathExists` and Ansible checks existence before starting it.
-- `/etc/mcp-auth-proxy/secrets.env`: Must contain `PASSWORD_HASH=<bcrypt>`
-  (loaded via optional `EnvironmentFile=-`, never on argv).
-  `mcp-auth-proxy.service` enforces `ConditionPathExists` on this file
-  alongside Ansible startup checks.
+- `/etc/mcp-auth-proxy/secrets.env`: Shared across all `mcp-auth-proxy`
+  instances; must contain `PASSWORD_HASH=<bcrypt>` (loaded via optional
+  `EnvironmentFile=-`, never on argv). `mcp-auth-proxy.service` enforces
+  `ConditionPathExists` on this file alongside Ansible startup checks.
 
 ### Opt-in `laughing-octo-spork` + `mcp-auth-proxy` (No Secrets in Git)
 
@@ -623,12 +627,13 @@ Host-managed files (`root:root`, `0600`, regular files — systemd
 - `/etc/laughing-octo-spork/{gcp_sa.json,github_app.json,github_app.pem}`
   and `/etc/laughing-octo-spork/s3.json`: Optional provider credentials.
   See the upstream `laughing-octo-spork` README for step-by-step creation.
-- `/etc/mcp-auth-proxy/laughing-octo-spork.secrets.env`: Must contain
-  `PASSWORD_HASH=<bcrypt>` (for example from
-  `htpasswd -nbBC 10 "" '<password>' | cut -d: -f2`). Loaded via optional
+- `/etc/mcp-auth-proxy/secrets.env`: Shared with `mail-mcp` and any other
+  `mcp-auth-proxy` service; must contain `PASSWORD_HASH=<bcrypt>` (for example
+  from `htpasswd -nbBC 10 "" '<password>' | cut -d: -f2`). Loaded via optional
   `EnvironmentFile=-`, never on argv.
   `mcp-auth-proxy@laughing-octo-spork.service` enforces `ConditionPathExists`
-  on both its env and secrets files alongside Ansible startup checks.
+  on both its env file and this shared secrets file via the drop-in below,
+  alongside Ansible startup checks.
 
 Ansible-managed files (`root:root`, `0600`, overwritten on each Ansible run):
 
@@ -638,6 +643,9 @@ Ansible-managed files (`root:root`, `0600`, overwritten on each Ansible run):
   credentials).
 - `/etc/mcp-auth-proxy/laughing-octo-spork.env`: Rendered by the shared
   `mcp_auth_proxy` helper role (`mcp-auth-proxy.env.j2`).
+- `/etc/systemd/system/mcp-auth-proxy@.service.d/10-secrets.conf`: Installed
+  by `roles/mcp_auth_proxy` so templated instances share
+  `/etc/mcp-auth-proxy/secrets.env`.
 - `/etc/nginx/conf.d/laughing-octo-spork.conf`: Rendered by the shared `nginx`
   helper role (`vhost.conf.j2`).
 

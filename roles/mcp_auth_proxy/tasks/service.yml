@@ -8,9 +8,10 @@
 #   prefix: role variable prefix (e.g. mail_mcp, laughing_octo_spork)
 #   vhost_name: unique NGINX vhost slug for /etc/nginx/conf.d/<name>.conf
 #   env_path: rendered non-secret env file path under /etc/mcp-auth-proxy/
-#   secrets_path: host-managed secrets file path gating service startup
 #   service_name: systemd unit name (e.g. mcp-auth-proxy.service,
 #     mcp-auth-proxy@laughing-octo-spork.service)
+#
+# All instances share host-managed /etc/mcp-auth-proxy/secrets.env.
 #
 # Optional control flags (invocation-scoped):
 #   mcp_auth_proxy_validate_only: true to run validate.yml only (preflight)
@@ -46,7 +47,6 @@
     - prefix
     - vhost_name
     - env_path
-    - secrets_path
     - service_name
 
 - name: Apply mcp-auth-proxy task for {{ mcp_auth_proxy_service.vhost_name }}

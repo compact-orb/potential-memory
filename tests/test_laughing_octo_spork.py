@@ -10,11 +10,15 @@ from tests.ansible_test_helpers import (
     ProbeCase,
     assert_disabled_role_skips,
     assert_owner_group_mode,
+    extract_strings,
     find_task_by_dest,
+    find_task_by_name,
     load_yaml,
     make_jinja_env,
     make_mcp_auth_proxy_probe_cases,
     make_nginx_preflight_probe_cases,
+    normalize_when,
+    parse_unit_sections,
     run_assertion_probe_batch,
 )
 
@@ -34,7 +38,6 @@ def _proxy_template_ctx(defaults: dict[str, object]) -> dict[str, object]:
             "prefix": PREFIX,
             "vhost_name": SLUG,
             "env_path": f"/etc/mcp-auth-proxy/{SLUG}.env",
-            "secrets_path": f"/etc/mcp-auth-proxy/{SLUG}.secrets.env",
             "service_name": f"mcp-auth-proxy@{SLUG}.service",
         },
         "mcp_auth_proxy_domain": defaults[f"{PREFIX}_domain"],
@@ -222,12 +225,107 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
         self.assertEqual(
             proxy_service["env_path"], f"/etc/mcp-auth-proxy/{SLUG}.env"
         )
-        self.assertEqual(
-            proxy_service["secrets_path"],
-            f"/etc/mcp-auth-proxy/{SLUG}.secrets.env",
-        )
+        self.assertNotIn("secrets_path", proxy_service)
         self.assertEqual(
             proxy_service["service_name"], f"mcp-auth-proxy@{SLUG}.service"
+        )
+
+        # Shared secrets contract in roles/mcp_auth_proxy.
+        secrets_stat = find_task_by_dest(
+            proxy_apply_tasks,
+            "/etc/mcp-auth-proxy/secrets.env",
+            module="ansible.builtin.stat",
+        )
+        self.assertIs(secrets_stat.get("check_mode"), False)
+
+        dropin_dir_path = "/etc/systemd/system/mcp-auth-proxy@.service.d"
+        dropin_file_path = f"{dropin_dir_path}/10-secrets.conf"
+        dropin_dir_task = find_task_by_dest(
+            proxy_apply_tasks,
+            dropin_dir_path,
+            module="ansible.builtin.file",
+        )
+        dropin_dir_cfg = dropin_dir_task["ansible.builtin.file"]
+        assert isinstance(dropin_dir_cfg, dict)
+        self.assertEqual(dropin_dir_cfg.get("state"), "directory")
+        assert_owner_group_mode(self, dropin_dir_cfg, mode="0755")
+        self.assertIn(
+            "'@' in mcp_auth_proxy_service.service_name",
+            " ".join(normalize_when(dropin_dir_task.get("when"))),
+        )
+
+        dropin_task = find_task_by_dest(
+            proxy_apply_tasks,
+            dropin_file_path,
+            module="ansible.builtin.copy",
+        )
+        dropin_cfg = dropin_task["ansible.builtin.copy"]
+        assert isinstance(dropin_cfg, dict)
+        self.assertEqual(dropin_cfg.get("src"), "10-secrets.conf")
+        assert_owner_group_mode(self, dropin_cfg, mode="0644")
+        self.assertEqual(
+            extract_strings(dropin_task.get("notify")),
+            ["Restart mcp-auth-proxy service"],
+        )
+        self.assertIn(
+            "'@' in mcp_auth_proxy_service.service_name",
+            " ".join(normalize_when(dropin_task.get("when"))),
+        )
+        dropin_reg = dropin_task.get("register")
+        self.assertIsInstance(dropin_reg, str)
+        assert isinstance(dropin_reg, str)
+
+        reload_task = find_task_by_name(
+            proxy_apply_tasks,
+            "Reload systemd for mcp-auth-proxy@ drop-in",
+        )
+        reload_cfg = reload_task["ansible.builtin.systemd_service"]
+        assert isinstance(reload_cfg, dict)
+        self.assertIs(reload_cfg.get("daemon_reload"), True)
+        self.assertNotIn("name", reload_cfg)
+        reload_when = normalize_when(reload_task.get("when"))
+        self.assertIn("systemd_is_booted", reload_when)
+        self.assertIn(f"{dropin_reg}.changed", reload_when)
+
+        flush_idx = next(
+            i
+            for i, t in enumerate(proxy_apply_tasks)
+            if isinstance(t, dict)
+            and t.get("ansible.builtin.meta") == "flush_handlers"
+        )
+        start_idx = next(
+            i
+            for i, t in enumerate(proxy_apply_tasks)
+            if isinstance(t, dict)
+            and "ansible.builtin.systemd_service" in t
+            and t["ansible.builtin.systemd_service"].get("name")
+            == "{{ mcp_auth_proxy_service.service_name }}"
+        )
+        reload_idx = proxy_apply_tasks.index(reload_task)
+        dropin_idx = proxy_apply_tasks.index(dropin_task)
+        self.assertLess(dropin_idx, reload_idx)
+        self.assertLess(reload_idx, flush_idx)
+        self.assertLess(flush_idx, start_idx)
+
+        dropin_path = PROXY_ROLE_DIR / "files" / "10-secrets.conf"
+        dropin_text = dropin_path.read_text(encoding="utf-8")
+        self.assertNotIn("%i.secrets.env", dropin_text)
+        sections = parse_unit_sections(dropin_path)
+        self.assertEqual(
+            sections["Unit"],
+            [
+                ("ConditionPathExists", ""),
+                ("ConditionPathExists", "/etc/mcp-auth-proxy/%i.env"),
+                ("ConditionPathExists", "/etc/mcp-auth-proxy/secrets.env"),
+            ],
+        )
+        self.assertEqual(
+            sections["Service"],
+            [
+                ("EnvironmentFile", ""),
+                ("EnvironmentFile", "-/etc/mcp-auth-proxy/%i.env"),
+                ("EnvironmentFile", "-/etc/mcp-auth-proxy/secrets.env"),
+            ],
         )
 
         configure_text = (ROLE_DIR / "tasks" / "configure.yml").read_text(
@@ -470,7 +568,6 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
             "prefix": PREFIX,
             "vhost_name": SLUG,
             "env_path": f"/etc/mcp-auth-proxy/{SLUG}.env",
-            "secrets_path": f"/etc/mcp-auth-proxy/{SLUG}.secrets.env",
             "service_name": f"mcp-auth-proxy@{SLUG}.service",
         }
         raw_defaults = load_yaml(DEFAULTS_PATH)
@@ -493,8 +590,8 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
                 },
             }
         ]
-        missing_secrets = dict(valid_service)
-        del missing_secrets["secrets_path"]
+        missing_env_path = dict(valid_service)
+        del missing_env_path["env_path"]
         empty_vhost = dict(valid_service)
         empty_vhost["vhost_name"] = "   "
         non_string_prefix = dict(valid_service)
@@ -514,10 +611,10 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
             ),
             ProbeCase(
                 "missing_required_key_rejected",
-                {"mcp_auth_proxy_service": missing_secrets},
+                {"mcp_auth_proxy_service": missing_env_path},
                 expect_pass=False,
                 expected_errors=(
-                    "Invalid mcp_auth_proxy_service.secrets_path",
+                    "Invalid mcp_auth_proxy_service.env_path",
                 ),
             ),
             ProbeCase(
@@ -581,6 +678,7 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
                 self.assertIn(unit_name, doc_text)
 
         self.assertNotIn(f"https://<{PREFIX}_domain>", readme_text)
+        self.assertNotIn(f"{SLUG}.secrets.env", readme_text)
 
         section_header = f"### Opt-in `{SLUG}`"
         self.assertIn(section_header, readme_text)

@@ -13,9 +13,9 @@
     group: root
     mode: '0750'
 
-- name: Stat host-managed {{ mcp_auth_proxy_service.secrets_path }}
+- name: Stat host-managed /etc/mcp-auth-proxy/secrets.env
   ansible.builtin.stat:
-    path: "{{ mcp_auth_proxy_service.secrets_path }}"
+    path: /etc/mcp-auth-proxy/secrets.env
   register: _mcp_auth_proxy_secrets_stat
   check_mode: false
 
@@ -57,6 +57,33 @@
          ) }}
   notify: Restart mcp-auth-proxy service
 
+- name: Ensure mcp-auth-proxy@.service drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/mcp-auth-proxy@.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: "'@' in mcp_auth_proxy_service.service_name"
+
+- name: Install shared secrets drop-in for mcp-auth-proxy@.service
+  ansible.builtin.copy:
+    src: 10-secrets.conf
+    dest: /etc/systemd/system/mcp-auth-proxy@.service.d/10-secrets.conf
+    owner: root
+    group: root
+    mode: '0644'
+  register: _mcp_auth_proxy_dropin
+  notify: Restart mcp-auth-proxy service
+  when: "'@' in mcp_auth_proxy_service.service_name"
+
+- name: Reload systemd for mcp-auth-proxy@ drop-in  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - systemd_is_booted
+    - _mcp_auth_proxy_dropin.changed
+
 - name: Configure shared NGINX base
   ansible.builtin.include_role:
     name: nginx
@@ -78,8 +105,8 @@
   ansible.builtin.meta: flush_handlers
 
 # mcp-auth-proxy systemd units enforce ConditionPathExists= on secrets files;
-# Ansible also gates startup on secrets_path so runs skip starting missing
-# instances cleanly.
+# Ansible also gates startup on /etc/mcp-auth-proxy/secrets.env so runs skip
+# starting missing instances cleanly.
 - name: >-
     Enable and start proxy unit when secrets exist for
     {{ mcp_auth_proxy_service.service_name }}
