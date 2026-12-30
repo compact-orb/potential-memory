@@ -405,7 +405,8 @@ their NGINX virtual hosts:
   - `vhost_name`: unique NGINX vhost slug for `/etc/nginx/conf.d/<name>.conf`.
   - `env_path`: rendered non-secret env file path under `/etc/mcp-auth-proxy/`.
   - `secrets_path`: host-managed secrets file path gating service startup.
-  - `service_name`: systemd unit name (e.g. `mcp-auth-proxy@mail-mcp.service`).
+  - `service_name`: systemd unit name (e.g. `mcp-auth-proxy.service`,
+    `mcp-auth-proxy@laughing-octo-spork.service`).
 - Optional invocation-scoped control flags:
   - `mcp_auth_proxy_validate_only` (default `false`): runs `validate.yml` only
     for fail-fast preflight checks before any host mutation.
@@ -627,22 +628,30 @@ Host-managed files (`root:root`, `0600`, regular files — systemd
   `EnvironmentFile=-`, never on argv.
   `mcp-auth-proxy@laughing-octo-spork.service` enforces `ConditionPathExists`
   on both its env and secrets files alongside Ansible startup checks.
-- Optional non-secret broker overrides live in `/etc/laughing-octo-spork.env`
-  (outside `/etc/laughing-octo-spork/`).
+
+Ansible-managed files (`root:root`, `0600`, overwritten on each Ansible run):
+
+- `/etc/laughing-octo-spork.env`: Rendered from `laughing-octo-spork.env.j2`
+  by `roles/laughing_octo_spork/tasks/configure.yml` (outside
+  `/etc/laughing-octo-spork/` so `LoadCredential=` only reads host-managed
+  credentials).
 
 After running `sudo /usr/local/sbin/verified-ansible-pull`, verify:
 
 ```bash
 curl --fail http://127.0.0.1:8003/healthz
 systemctl is-active laughing-octo-spork.service \
-  mcp-auth-proxy@laughing-octo-spork.service \
-  mail-mcp.service mcp-auth-proxy.service
+  mcp-auth-proxy@laughing-octo-spork.service
 ```
 
-Connect `https://<laughing_octo_spork_domain>/mcp` in `gemini.google.com`, log
-in through `mcp-auth-proxy`, and run one GCP or GitHub token mint to verify
-`MemoryDenyWriteExecute=yes` and `PrivateUsers=yes` under live CPython +
-`dev-python/cryptography`.
+If `mail_mcp_enabled` is `true` on the same host, also check `mail-mcp.service`
+and `mcp-auth-proxy.service`.
+
+Connect `<laughing_octo_spork_domain>/mcp` (for example,
+`https://colab.example.com/mcp`, since `laughing_octo_spork_domain` already
+includes `https://`) in `gemini.google.com`, log in through `mcp-auth-proxy`,
+and run one GCP or GitHub token mint to verify `MemoryDenyWriteExecute=yes` and
+`PrivateUsers=yes` under live CPython + `dev-python/cryptography`.
 
 ## Validation
 

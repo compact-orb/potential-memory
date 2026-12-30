@@ -9,7 +9,8 @@
 #   vhost_name: unique NGINX vhost slug for /etc/nginx/conf.d/<name>.conf
 #   env_path: rendered non-secret env file path under /etc/mcp-auth-proxy/
 #   secrets_path: host-managed secrets file path gating service startup
-#   service_name: systemd unit name (e.g. mcp-auth-proxy@mail-mcp.service)
+#   service_name: systemd unit name (e.g. mcp-auth-proxy.service,
+#     mcp-auth-proxy@laughing-octo-spork.service)
 #
 # Optional control flags (invocation-scoped):
 #   mcp_auth_proxy_validate_only: true to run validate.yml only (preflight)
