@@ -20,22 +20,16 @@ class TestPmValidators(unittest.TestCase):
     def test_plugin_exports_expected_jinja_tests(self) -> None:
         exported = pv.TestModule().tests()
         expected_names = {
-            "pm_hostname",
             "pm_bare_host_or_ip",
-            "pm_ip_or_cidr",
-            "pm_cidr",
             "pm_port",
             "pm_abs_path",
-            "pm_certbot_email",
             "pm_https_url",
             "pm_https_origin_url",
             "pm_go_duration",
-            "pm_gcm_dns_upstream",
             "pm_gcm_dns_domain",
             "pm_subpath",
             "pm_env_map",
             "pm_http_redirect_code",
-            "pm_sequence",
             "pm_list_of",
         }
         self.assertEqual(set(exported.keys()), expected_names)
@@ -49,7 +43,6 @@ class TestPmValidators(unittest.TestCase):
             "is_hostname",
             "is_port",
             "is_abs_path",
-            "is_certbot_email",
             "is_subpath",
             "is_sequence",
         )
@@ -63,7 +56,6 @@ class TestPmValidators(unittest.TestCase):
         self.assertIs(pm_upstream.is_port, pm_validation.is_port)
         self.assertIs(pm_upstream.is_abs_path, pm_validation.is_abs_path)
         exported = pv.TestModule().tests()
-        self.assertIs(exported["pm_hostname"], pm_validation.is_hostname)
         self.assertIs(exported["pm_port"], pm_validation.is_port)
         self.assertIs(exported["pm_abs_path"], pm_validation.is_abs_path)
 
@@ -115,7 +107,7 @@ class TestPmValidators(unittest.TestCase):
         )
         for val in valid:
             with self.subTest(valid=val):
-                self.assertTrue(pv.is_hostname(val))
+                self.assertTrue(pm_validation.is_hostname(val))
 
         invalid: tuple[object, ...] = (
             "",
@@ -138,7 +130,7 @@ class TestPmValidators(unittest.TestCase):
         )
         for bad in invalid:
             with self.subTest(invalid=bad):
-                self.assertFalse(pv.is_hostname(bad))
+                self.assertFalse(pm_validation.is_hostname(bad))
 
     def test_is_bare_host_or_ip(self) -> None:
         valid = (
@@ -192,11 +184,11 @@ class TestPmValidators(unittest.TestCase):
         )
         for val in valid_ips:
             with self.subTest(ip=val):
-                self.assertTrue(pv.is_ip_or_cidr(val))
+                self.assertTrue(pm_validation.is_ip_or_cidr(val))
                 self.assertFalse(pv.is_cidr(val))
         for val in valid_cidrs:
             with self.subTest(cidr=val):
-                self.assertTrue(pv.is_ip_or_cidr(val))
+                self.assertTrue(pm_validation.is_ip_or_cidr(val))
                 self.assertTrue(pv.is_cidr(val))
 
         invalid: tuple[object, ...] = (
@@ -220,7 +212,7 @@ class TestPmValidators(unittest.TestCase):
         )
         for bad in invalid:
             with self.subTest(invalid=bad):
-                self.assertFalse(pv.is_ip_or_cidr(bad))
+                self.assertFalse(pm_validation.is_ip_or_cidr(bad))
                 self.assertFalse(pv.is_cidr(bad))
 
     def test_is_port(self) -> None:
@@ -287,10 +279,10 @@ class TestPmValidators(unittest.TestCase):
                 )
 
     def test_is_certbot_email(self) -> None:
-        self.assertTrue(pv.is_certbot_email("ops@example.com"))
+        self.assertTrue(pm_validation.is_certbot_email("ops@example.com"))
         for val in ("", None, 123, "-bad@example.com", "a b@example.com", " "):
             with self.subTest(invalid=val):
-                self.assertFalse(pv.is_certbot_email(val))
+                self.assertFalse(pm_validation.is_certbot_email(val))
 
     def test_is_https_url_and_origin_url(self) -> None:
         for val in (
@@ -401,24 +393,25 @@ class TestPmValidators(unittest.TestCase):
                 self.assertFalse(pv.is_gcm_dns_upstream(bad))
 
     def test_is_sequence_and_is_list_of(self) -> None:
-        self.assertTrue(pv.is_sequence([]))
-        self.assertTrue(pv.is_sequence(["a"]))
-        self.assertFalse(pv.is_sequence([], allow_empty=False))
+        self.assertTrue(pm_validation.is_sequence([]))
+        self.assertTrue(pm_validation.is_sequence(["a"]))
+        self.assertFalse(pm_validation.is_sequence([], allow_empty=False))
         for bad in ("string", b"bytes", {"a": 1}, {}, 123, None, True):
             with self.subTest(bad_seq=bad):
-                self.assertFalse(pv.is_sequence(bad))
-                self.assertFalse(pv.is_list_of(bad, "hostname"))
+                self.assertFalse(pm_validation.is_sequence(bad))
+                self.assertFalse(pv.is_list_of(bad))
+                self.assertFalse(pv.is_list_of(bad, "any"))
+                self.assertFalse(pv.is_list_of(bad, "ip_or_cidr"))
 
-        self.assertTrue(pv.is_list_of([], "string"))
-        self.assertTrue(pv.is_list_of(["proxy_set_header X-Test 1;"], "string"))
-        self.assertFalse(pv.is_list_of([], "string", allow_empty=False))
-        self.assertFalse(pv.is_list_of([123], "string"))
-        self.assertFalse(pv.is_list_of([{"directive": "on;"}], "string"))
-        self.assertTrue(
-            pv.is_list_of(["origin.example.com"], "hostname", allow_empty=False)
-        )
-        self.assertFalse(pv.is_list_of([], "hostname", allow_empty=False))
-        self.assertFalse(pv.is_list_of([123], "hostname"))
+        self.assertTrue(pv.is_list_of([]))
+        self.assertTrue(pv.is_list_of(["a", 1]))
+        self.assertFalse(pv.is_list_of([], allow_empty=False))
+        self.assertTrue(pv.is_list_of([], "any"))
+        self.assertTrue(pv.is_list_of(["a", 1], "any", allow_empty=False))
+        self.assertFalse(pv.is_list_of([], "any", allow_empty=False))
+
+        self.assertTrue(pv.is_list_of([], "ip_or_cidr"))
+        self.assertFalse(pv.is_list_of([], "ip_or_cidr", allow_empty=False))
         self.assertTrue(
             pv.is_list_of(["10.0.0.0/8", "192.0.2.1"], "ip_or_cidr")
         )
@@ -426,8 +419,27 @@ class TestPmValidators(unittest.TestCase):
         self.assertTrue(pv.is_list_of(["127.0.0.1/32"], "cidr"))
         self.assertFalse(pv.is_list_of(["127.0.0.1"], "cidr"))
         self.assertFalse(pv.is_list_of({"127.0.0.1/32": 1}, "cidr"))
-        with self.assertRaises(ValueError):
-            pv.is_list_of(["a"], "unknown_validator")
+        self.assertTrue(
+            pv.is_list_of(
+                ["1.1.1.1@853#dns.example.com"],
+                "gcm_dns_upstream",
+                allow_empty=False,
+            )
+        )
+        self.assertFalse(
+            pv.is_list_of([], "gcm_dns_upstream", allow_empty=False)
+        )
+        self.assertFalse(pv.is_list_of(["1.1.1.1@853"], "gcm_dns_upstream"))
+        for removed in (
+            "string",
+            "hostname",
+            "bare_host_or_ip",
+            "abs_path",
+            "unknown_validator",
+        ):
+            with self.subTest(unknown_item_type=removed):
+                with self.assertRaises(ValueError):
+                    pv.is_list_of(["a"], removed)
 
     def test_is_gcm_dns_domain(self) -> None:
         valid = (

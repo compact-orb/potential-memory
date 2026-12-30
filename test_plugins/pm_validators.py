@@ -19,7 +19,6 @@ from plugin_utils.pm_validation import (  # noqa: E402
     ASCII_DIGITS_RE as _ASCII_DIGITS_RE,
     HOSTNAME_RE as _HOSTNAME_RE,
     is_abs_path as is_abs_path,
-    is_certbot_email as is_certbot_email,
     is_hostname as is_hostname,
     is_ip_or_cidr as is_ip_or_cidr,
     is_ipv6 as is_ipv6,
@@ -166,12 +165,8 @@ def is_http_redirect_code(value: object) -> bool:
 
 
 _ITEM_VALIDATORS: dict[str, Callable[[object], bool]] = {
-    "string": lambda item: isinstance(item, str),
-    "hostname": is_hostname,
-    "bare_host_or_ip": is_bare_host_or_ip,
     "ip_or_cidr": is_ip_or_cidr,
     "cidr": is_cidr,
-    "abs_path": is_abs_path,
     "gcm_dns_upstream": is_gcm_dns_upstream,
 }
 
@@ -196,21 +191,15 @@ class TestModule:
     def tests(self) -> dict[str, Callable[..., bool]]:
         """Return mapping of Jinja2 test names to validator functions."""
         return {
-            "pm_hostname": is_hostname,
             "pm_bare_host_or_ip": is_bare_host_or_ip,
-            "pm_ip_or_cidr": is_ip_or_cidr,
-            "pm_cidr": is_cidr,
             "pm_port": is_port,
             "pm_abs_path": is_abs_path,
-            "pm_certbot_email": is_certbot_email,
             "pm_https_url": is_https_url,
             "pm_https_origin_url": is_https_origin_url,
             "pm_go_duration": is_go_duration,
-            "pm_gcm_dns_upstream": is_gcm_dns_upstream,
             "pm_gcm_dns_domain": is_gcm_dns_domain,
             "pm_subpath": is_subpath,
             "pm_env_map": is_env_map,
             "pm_http_redirect_code": is_http_redirect_code,
-            "pm_sequence": is_sequence,
             "pm_list_of": is_list_of,
         }
