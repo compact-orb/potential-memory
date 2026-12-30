@@ -709,6 +709,30 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
             self.assertIn(tmpl_dest, section)
             self.assertIn(tmpl_src, section)
 
+        self.assertNotIn(
+            "Ansible-managed files (`root:root`, `0600`",
+            section,
+        )
+        ansible_managed_after = section.split("Ansible-managed files", 1)[1]
+        ansible_managed_block = "\n\n".join(
+            ansible_managed_after.split("\n\n")[:2]
+        )
+        dropin_dest = (
+            "/etc/systemd/system/mcp-auth-proxy@.service.d/10-secrets.conf"
+        )
+        self.assertIn(f"`{dropin_dest}` (`0644`)", ansible_managed_block)
+
+        apply_yml_path = PROXY_ROLE_DIR / "tasks" / "apply.yml"
+        apply_yml_text = apply_yml_path.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "ConditionPathExists= on secrets files;",
+            apply_yml_text,
+        )
+        self.assertIn(
+            "ConditionPathExists= on /etc/mcp-auth-proxy/secrets.env;",
+            apply_yml_text,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
