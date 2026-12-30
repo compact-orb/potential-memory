@@ -24,13 +24,14 @@
 - name: Stat host-managed /etc/laughing-octo-spork/colab_adc.json
   ansible.builtin.stat:
     path: /etc/laughing-octo-spork/colab_adc.json
+    follow: false
   register: _laughing_octo_spork_adc_stat
   check_mode: false
 
 - name: Set laughing-octo-spork readiness fact
   ansible.builtin.set_fact:
     _laughing_octo_spork_adc_ready: >-
-      {{ _laughing_octo_spork_adc_stat.stat.exists | bool }}
+      {{ _laughing_octo_spork_adc_stat.stat.isreg | default(false) | bool }}
 
 - name: Render /etc/laughing-octo-spork.env
   ansible.builtin.template:
@@ -50,7 +51,9 @@
     mcp_auth_proxy_skip_validation: true
 
 # Both units enforce ConditionPathExists= alongside Ansible startup gating.
-- name: Enable and start laughing-octo-spork.service when colab_adc.json exists
+- name: >-
+    Enable and start laughing-octo-spork.service when colab_adc.json is a
+    regular file
   ansible.builtin.systemd_service:
     name: laughing-octo-spork.service
     enabled: true

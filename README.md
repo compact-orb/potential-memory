@@ -282,9 +282,10 @@ the opt-in service roles rather than listed as top-level roles):
     (`127.0.0.1:8004` targeting `http://127.0.0.1:8003` without `/mcp`),
     proxies NGINX to `127.0.0.1:8004` with SSE buffering disabled, `1M` body
     limit, `720s` timeout (60s margin over the broker's 660s timeout), and
-    `X-Request-ID`, and starts each unit only when its host-managed secret file
-    exists (`/etc/laughing-octo-spork/colab_adc.json` or
-    `/etc/mcp-auth-proxy/laughing-octo-spork.secrets.env`).
+    `X-Request-ID`, and starts `laughing-octo-spork.service` only when
+    `/etc/laughing-octo-spork/colab_adc.json` is a regular file and
+    `mcp-auth-proxy@laughing-octo-spork.service` only when
+    `/etc/mcp-auth-proxy/laughing-octo-spork.secrets.env` exists.
 
 ### Shared `nginx` Helper Role
 
@@ -635,6 +636,10 @@ Ansible-managed files (`root:root`, `0600`, overwritten on each Ansible run):
   by `roles/laughing_octo_spork/tasks/configure.yml` (outside
   `/etc/laughing-octo-spork/` so `LoadCredential=` only reads host-managed
   credentials).
+- `/etc/mcp-auth-proxy/laughing-octo-spork.env`: Rendered by the shared
+  `mcp_auth_proxy` helper role (`mcp-auth-proxy.env.j2`).
+- `/etc/nginx/conf.d/laughing-octo-spork.conf`: Rendered by the shared `nginx`
+  helper role (`vhost.conf.j2`).
 
 After running `sudo /usr/local/sbin/verified-ansible-pull`, verify:
 

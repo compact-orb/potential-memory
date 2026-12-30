@@ -95,10 +95,11 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
         proxy_jinja = make_jinja_env(PROXY_TEMPLATES_DIR)
 
         broker_env = env.get_template(f"{SLUG}.env.j2").render(ctx)
-        self.assertIn("LAUGHING_OCTO_SPORK_HOST=127.0.0.1", broker_env)
-        self.assertIn("LAUGHING_OCTO_SPORK_PORT=8003", broker_env)
+        broker_lines = broker_env.splitlines()
+        self.assertIn("LAUGHING_OCTO_SPORK_HOST=127.0.0.1", broker_lines)
+        self.assertIn("LAUGHING_OCTO_SPORK_PORT=8003", broker_lines)
         self.assertIn(
-            f"LAUGHING_OCTO_SPORK_STATE_DIR=/var/lib/{SLUG}", broker_env
+            f"LAUGHING_OCTO_SPORK_STATE_DIR=/var/lib/{SLUG}", broker_lines
         )
         self.assertNotIn("LAUGHING_OCTO_SPORK_CREDENTIALS_DIR", broker_env)
         self.assertNotIn("REFRESH_TOKEN", broker_env)
@@ -257,6 +258,30 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
                         str(cfg.get("dest", "")).startswith(f"/etc/{SLUG}/")
                     )
 
+        stat_tasks = [
+            t
+            for t in tasks
+            if isinstance(t, dict) and "ansible.builtin.stat" in t
+        ]
+        self.assertEqual(len(stat_tasks), 1)
+        adc_stat = stat_tasks[0]["ansible.builtin.stat"]
+        assert isinstance(adc_stat, dict)
+        self.assertEqual(adc_stat["path"], f"/etc/{SLUG}/colab_adc.json")
+        self.assertIs(adc_stat.get("follow"), False)
+        self.assertIs(stat_tasks[0].get("check_mode"), False)
+
+        fact_tasks = [
+            t
+            for t in tasks
+            if isinstance(t, dict) and "ansible.builtin.set_fact" in t
+        ]
+        self.assertEqual(len(fact_tasks), 1)
+        ready_expr = str(
+            fact_tasks[0]["ansible.builtin.set_fact"][f"_{PREFIX}_adc_ready"]
+        )
+        self.assertIn("stat.isreg", ready_expr)
+        self.assertNotIn("stat.exists", ready_expr)
+
         svcs = {
             t["ansible.builtin.systemd_service"]["name"]: t[
                 "ansible.builtin.systemd_service"
@@ -265,8 +290,26 @@ class TestLaughingOctoSporkRole(unittest.TestCase):
             if isinstance(t, dict)
             and "ansible.builtin.systemd_service" in t
         }
+        broker_svc = svcs[f"{SLUG}.service"]
+        self.assertIs(broker_svc.get("enabled"), True)
+        self.assertIn("systemd_is_booted", str(broker_svc.get("state")))
+        self.assertIn(f"_{PREFIX}_adc_ready", str(broker_svc.get("state")))
+
+        handlers = load_yaml(ROLE_DIR / "handlers" / "main.yml")
+        assert isinstance(handlers, list)
+        self.assertEqual(len(handlers), 1)
+        handler = handlers[0]
+        assert isinstance(handler, dict)
+        self.assertEqual(handler.get("name"), env_task.get("notify"))
+        h_svc = handler["ansible.builtin.systemd_service"]
+        assert isinstance(h_svc, dict)
+        self.assertEqual(h_svc.get("name"), f"{SLUG}.service")
+        self.assertEqual(h_svc.get("state"), "restarted")
+        h_when = handler.get("when")
+        assert isinstance(h_when, list)
+        self.assertIn("systemd_is_booted", h_when)
         self.assertIn(
-            f"_{PREFIX}_adc_ready", str(svcs[f"{SLUG}.service"])
+            f"_{PREFIX}_adc_ready | default(false) | bool", h_when
         )
 
     def test_configure_assertions(self) -> None:
