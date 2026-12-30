@@ -1,0 +1,24 @@
+---
+# Shared NGINX/Certbot defaults (laughing_octo_spork_certbot_enabled,
+# laughing_octo_spork_certbot_email, laughing_octo_spork_certbot_webroot,
+# laughing_octo_spork_allow_edge_only, laughing_octo_spork_trusted_proxies,
+# laughing_octo_spork_real_ip_header) fall back to roles/nginx/defaults/main.yml
+# unless overridden in /etc/ansible/local-vars.yml.
+laughing_octo_spork_enabled: false
+laughing_octo_spork_domain: ""
+laughing_octo_spork_origin_domain: ""
+laughing_octo_spork_client_max_body_size: 1M
+laughing_octo_spork_http_host: "127.0.0.1"
+laughing_octo_spork_http_port: 8003
+# Override the 3600s SSE default to 720s (60s margin over the broker's 660s
+# UPSTREAM_TIMEOUT_S) so the broker returns structured timeout errors.
+laughing_octo_spork_proxy_read_timeout: 720s
+laughing_octo_spork_extra_location_config:
+  - "proxy_set_header X-Request-ID $request_id;"
+laughing_octo_spork_auth_proxy_host: "127.0.0.1"
+laughing_octo_spork_auth_proxy_port: 8004
+laughing_octo_spork_auth_proxy_data_path: >-
+  /var/lib/mcp-auth-proxy-laughing-octo-spork
+laughing_octo_spork_auth_proxy_refresh_grace_period: 60s
+laughing_octo_spork_auth_proxy_trusted_proxies:
+  - "127.0.0.1/32"

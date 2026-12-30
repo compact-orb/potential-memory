@@ -47,7 +47,7 @@
     - vaultwarden
     - gcm_control
     - mail_mcp
-    - colab_mcp
+    - laughing_octo_spork
 
   handlers:
     - name: Reload systemd manager

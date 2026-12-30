@@ -3,7 +3,8 @@
 Local Ansible (`ansible-pull`) playbook configuring Gentoo Linux hosts with
 verified `ansible-pull`, bootloader updates, NetworkManager, Portage
 repositories, host hardening, AppArmor, zram, logind, ntsync, Sunshine, and
-opt-in Vaultwarden, `gcm-control`, `mail-mcp`, and `colab-mcp` services.
+opt-in Vaultwarden, `gcm-control`, `mail-mcp`, and `laughing-octo-spork`
+services.
 
 ## Related Repositories
 
